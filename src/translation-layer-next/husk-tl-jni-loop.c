@@ -389,7 +389,29 @@ static void Looper_quit(tl_jcall *c)
     if (!l) return;
     pthread_mutex_lock(&l->mu); l->quit = true; pthread_cond_signal(&l->cv); pthread_mutex_unlock(&l->mu);
 }
-static void Looper_getThread(tl_jcall *c) { (void)c; }
+static _Thread_local jobj *t_thread;
+static _Thread_local jobj *t_context_class_loader;
+
+static jobj *current_thread(void)
+{
+    if (!t_thread) t_thread = tl_jni_new_object(tl_jni_class("java/lang/Thread"));
+    return t_thread;
+}
+
+static void Thread_currentThread(tl_jcall *c) { c->ret = vl(current_thread()); }
+static void Thread_getContextClassLoader(tl_jcall *c)
+{
+    (void)c;
+    if (!t_context_class_loader)
+        t_context_class_loader = tl_jni_new_object(tl_jni_class("dalvik/system/PathClassLoader"));
+    c->ret = vl(t_context_class_loader);
+}
+static void Thread_setContextClassLoader(tl_jcall *c)
+{
+    if (c->args[0].l) t_context_class_loader = c->args[0].l;
+}
+
+static void Looper_getThread(tl_jcall *c) { (void)c; c->ret = vl(current_thread()); }
 
 /* A HandlerThread is a Thread whose run() is a Looper. Its looper exists from construction; start() gives it a thread. */
 static void HT_init(tl_jcall *c)
@@ -672,6 +694,9 @@ static const tl_jhle k_loop_hle[] = {
     M("java/lang/reflect/Modifier", "isNative", "(I)Z", Mod_isNative), M("java/lang/reflect/Modifier", "isInterface", "(I)Z", Mod_isInterface),
     M("java/lang/reflect/Modifier", "isAbstract", "(I)Z", Mod_isAbstract), M("java/lang/reflect/Modifier", "isStrict", "(I)Z", Mod_isStrict),
 
+    M("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;", Thread_currentThread),
+    M("java/lang/Thread", "getContextClassLoader", "()Ljava/lang/ClassLoader;", Thread_getContextClassLoader),
+    M("java/lang/Thread", "setContextClassLoader", "(Ljava/lang/ClassLoader;)V", Thread_setContextClassLoader),
     M("android/os/Looper", "getMainLooper", "()Landroid/os/Looper;", Looper_getMainLooper),
     M("android/os/Looper", "myLooper", "()Landroid/os/Looper;", Looper_myLooper),
     M("android/os/Looper", "quit", "()V", Looper_quit), M("android/os/Looper", "quitSafely", "()V", Looper_quit),
