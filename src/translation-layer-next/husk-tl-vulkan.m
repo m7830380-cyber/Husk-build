@@ -796,6 +796,38 @@ static void resolve_feature_hooks(void *instance)
 static void *w_vkGetInstanceProcAddr(void *instance, const char *name);
 static void *w_vkGetDeviceProcAddr(void *device, const char *name);
 
+typedef struct {
+    uint32_t sType;
+    const void *pNext;
+    uint32_t flags;
+    size_t codeSize;
+    const uint32_t *pCode;
+} vk_shader_module_ci;
+
+static int w_vkCreateShaderModule(void *device, const vk_shader_module_ci *ci, const void *alloc, uint64_t *out)
+{
+    typedef int (*pfn_create_shader_module)(void *, const vk_shader_module_ci *, const void *, uint64_t *);
+    static pfn_create_shader_module real = NULL;
+    static _Atomic int g_shader_idx = 0;
+    if (!real && V.lib) real = (pfn_create_shader_module)dlsym(V.lib, "vkCreateShaderModule");
+    if (!real) return -13;
+    int idx = __c11_atomic_fetch_add(&g_shader_idx, 1, __ATOMIC_RELAXED);
+    if (ci && ci->pCode && ci->codeSize > 0) {
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (docs) {
+            NSString *path = [docs stringByAppendingPathComponent:[NSString stringWithFormat:@"shader_%d.spv", idx]];
+            FILE *f = fopen(path.UTF8String, "wb");
+            if (f) {
+                fwrite(ci->pCode, 1, ci->codeSize, f);
+                fclose(f);
+            }
+        }
+    }
+    int r = real(device, ci, alloc, out);
+    tl_log_line("vulkan: vkCreateShaderModule #%d (%zu bytes) -> %d", idx, ci ? ci->codeSize : 0, r);
+    return r;
+}
+
 static const struct { const char *name; void *fn; } k_over[] = {
     { "vkGetInstanceProcAddr", w_vkGetInstanceProcAddr },
     { "vkGetDeviceProcAddr", w_vkGetDeviceProcAddr },
@@ -816,6 +848,7 @@ static const struct { const char *name; void *fn; } k_over[] = {
     { "vkCmdBindVertexBuffers", w_vkCmdBindVertexBuffers },
     { "vkCmdBindVertexBuffers2", w_vkCmdBindVertexBuffers2 },
     { "vkCmdBindVertexBuffers2EXT", w_vkCmdBindVertexBuffers2EXT },
+    { "vkCreateShaderModule", w_vkCreateShaderModule },
 };
 
 static void *overridden(const char *name)
