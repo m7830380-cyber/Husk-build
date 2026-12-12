@@ -54,6 +54,10 @@ jobs:
           chmod +x scripts/*.sh src/java-framework/build.sh
           ./scripts/fetch_prebuilts.sh
 
+      - name: Build patched MoltenVK (iOS)
+        run: |
+          ./scripts/build_moltenvk_ios.sh
+
       - name: Fetch Mesa Zink (OpenGL ES over MoltenVK)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

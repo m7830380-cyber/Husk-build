@@ -1,0 +1,24 @@
+diff --git a/spirv_glsl.cpp b/spirv_glsl.cpp
+index cbd135d..cf4e3ad 100644
+--- a/spirv_glsl.cpp
++++ b/spirv_glsl.cpp
+@@ -13668,6 +13668,19 @@ void CompilerGLSL::emit_instruction(const Instruction &instruction)
+ 			inherit_expression_dependencies(id, ops[2]);
+ 		}
+ 
++		// Pass through loaded_from if both the composite and extracted result are forwarded,
++		// so downstream array copies know the effective storage class of the underlying buffer.
++		if (forwarded_temporaries.count(id) &&
++		    (ir.ids[ops[2]].get_type() != TypeExpression ||
++		     get<SPIRExpression>(ops[2]).access_chain ||
++		     (forced_temporaries.count(ops[2]) == 0 && forwarded_temporaries.count(ops[2]) != 0)))
++		{
++			if (auto *backing_var = maybe_get_backing_variable(ops[2]))
++				e->loaded_from = backing_var->self;
++			else if (auto *backing_buf = maybe_get_backing_buffer_pointer(ops[2]))
++				e->loaded_from = backing_buf->self;
++		}
++
+ 		// Pass through some meta information to the loaded expression.
+ 		// We can still end up loading a buffer type to a variable, then CompositeExtract from it
+ 		// instead of loading everything through an access chain.
