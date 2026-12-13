@@ -66,6 +66,8 @@ bool  tl_bionic_is_system_lib(const char *soname);
 bool  tl_mm_address_space_short(void);
 /* The address space mapped outside the shared system libraries; *guest (if given): the guest's own anonymous part. */
 size_t tl_mm_address_space_used(size_t *guest);
+/* Map a faulted page inside a sparse MAP_NORESERVE phantom reservation on demand. */
+bool  tl_mm_phantom_fault(uintptr_t addr);
 
 /* ----------------------------------------------------------------- errno */
 

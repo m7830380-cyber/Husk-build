@@ -28,6 +28,7 @@ bool tl_ld_covers(const void *addr, size_t bytes);
 #include <arpa/inet.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1839,7 +1840,7 @@ static void mm_trace(const char *what, void *a, size_t l, long x, long y)
  * start of an 8 GiB range it believes it owns; what it then gives back -- the half that was never mapped -- is ignored.
  */
 #define PHANTOM_HALF ((size_t)4 << 30)
-static struct { uintptr_t base; size_t len, real; } g_phantom[4];
+static struct { uintptr_t base; size_t len, real; int prot; bool sparse; } g_phantom[4];
 static int g_nphantom;
 
 /* Reserve before JIT aliases fragment the available aligned address range.
@@ -1918,26 +1919,64 @@ static void *phantom_reserve(size_t len)
 }
 
 /* Fallback for huge MAP_NORESERVE anonymous reservations (e.g. UE4's 48 GiB virtual address space reserve)
- * that exceed iOS's per-process VA space: map as much as fits (down to 512 MiB) and let phantom_clamp()
- * trim any later munmap() of the requested range. */
+ * that exceed iOS's per-process VA space: reserve a modest base slice high in VA space and map further
+ * 1 MiB chunks on demand in tl_mm_phantom_fault() when the guest touches higher offsets. */
 static void *noreserve_reserve(size_t len, int prot, size_t *out_real)
 {
     if (g_nphantom >= 4) return MAP_FAILED;
     int mprot = prot_filter(prot, "mmap");
-    for (size_t try_len = (size_t)4 << 30; try_len >= ((size_t)512 << 20); try_len >>= 1) {
+    for (size_t try_len = (size_t)64 << 20; try_len >= ((size_t)16 << 20); try_len >>= 1) {
         if (try_len > len) continue;
-        void *p = mmap(NULL, try_len, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
+        void *p = mmap((void *)((uintptr_t)4 << 30), try_len, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) p = mmap(NULL, try_len, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
         if (p != MAP_FAILED) {
             g_phantom[g_nphantom].base = (uintptr_t)p;
             g_phantom[g_nphantom].len = len;
             g_phantom[g_nphantom].real = try_len;
+            g_phantom[g_nphantom].prot = mprot;
+            g_phantom[g_nphantom].sparse = true;
             g_nphantom++;
             *out_real = try_len;
-            tl_log_line("mm: a %#zx MAP_NORESERVE reservation was refused; gave %#zx at %p instead", len, try_len, p);
+            tl_log_line("mm: a %#zx MAP_NORESERVE reservation was refused; gave %#zx sparse at %p instead", len, try_len, p);
             return p;
         }
     }
     return MAP_FAILED;
+}
+
+bool tl_mm_phantom_fault(uintptr_t addr)
+{
+    static atomic_flag lock = ATOMIC_FLAG_INIT;
+    while (atomic_flag_test_and_set_explicit(&lock, memory_order_acquire)) {}
+    bool handled = false;
+    for (int i = 0; i < g_nphantom; i++) {
+        if (!g_phantom[i].sparse) continue;
+        uintptr_t b = g_phantom[i].base, end = b + g_phantom[i].len;
+        if (addr < b || addr >= end) continue;
+        size_t pg = (size_t)getpagesize();
+        size_t chunk = (size_t)1 << 20;
+        uintptr_t cb = addr & ~(chunk - 1);
+        if (cb < b) cb = b;
+        size_t sz = (cb + chunk <= end) ? chunk : (size_t)(end - cb);
+        vm_address_t va = (vm_address_t)cb;
+        kern_return_t kr = vm_allocate(mach_task_self(), &va, sz, VM_FLAGS_FIXED);
+        if (kr != KERN_SUCCESS) {
+            cb = addr & ~(pg - 1);
+            sz = pg;
+            va = (vm_address_t)cb;
+            kr = vm_allocate(mach_task_self(), &va, sz, VM_FLAGS_FIXED);
+        }
+        if (kr == KERN_SUCCESS) {
+            if (g_phantom[i].prot != (PROT_READ | PROT_WRITE)) mprotect((void *)va, sz, g_phantom[i].prot);
+            handled = true;
+        } else {
+            char vec = 0;
+            if (mincore((void *)(addr & ~(pg - 1)), pg, &vec) == 0) handled = true;
+        }
+        break;
+    }
+    atomic_flag_clear_explicit(&lock, memory_order_release);
+    return handled;
 }
 
 /* How much of [a, a+l) is really mapped: the part of a phantom range past its real half is not. */

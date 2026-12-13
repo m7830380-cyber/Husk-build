@@ -110,6 +110,7 @@ static struct sigaction g_prev[32];
  */
 static void on_fatal(int sig, siginfo_t *info, void *uctx)
 {
+    if ((sig == SIGSEGV || sig == SIGBUS) && info && tl_mm_phantom_fault((uintptr_t)info->si_addr)) return;
     ucontext_t *uc = uctx;
     char tn[40] = "", a[200], b[200], c[200];
     pthread_getname_np(pthread_self(), tn, sizeof(tn));
