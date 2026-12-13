@@ -33,6 +33,30 @@ static const char *es31_fix(const char *s, bool glsl)
     return out;
 }
 
+/* Zink on MoltenVK caps at ES 3.1 (no geometryShader), so UE5 skips resolving ES 3.2 entry points like
+   glCopyImageSubData even though RHICopyTexture still calls them unconditionally. Reporting 3.2 lets UE5
+   resolve them (Zink already has EXT_copy_image, EXT_texture_buffer, EXT_draw_buffers_indexed), while
+   zink_320_to_310 rewrites any #version 320 es shaders down to 310 es. TL_ZINK_ES32=0 keeps 3.1. */
+static bool zink_es32_active(void)
+{
+    if (!g_zink || g_zink_es_ver != 31) return false;
+    const char *k = getenv("TL_ZINK_ES32");
+    return !(k && *k == '0');
+}
+
+static const char *zink_es32_fix(const char *s, bool glsl)
+{
+    static char ring[8][300]; static atomic_uint k;
+    char *out = ring[atomic_fetch_add(&k, 1) % 8];
+    snprintf(out, 300, "%s", s);
+    if (glsl) { char *p = strstr(out, "GLSL ES 3.10"); if (p) p[10] = '2'; }
+    else { char *p = strstr(out, "OpenGL ES 3.1"); if (p) p[12] = '2'; }
+    static atomic_int said;
+    if (!atomic_exchange(&said, 1))
+        tl_log_line("gl: Zink ES 3.1: reporting OpenGL ES 3.2 (TL_ZINK_ES32=0: keep 3.1)");
+    return out;
+}
+
 static bool es31_ident(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 
 /* The 300 es text of a 310 es shader (malloc'd), with the bindings it dropped in rec[0..*nrec). Anything else is returned as it came. */
@@ -480,6 +504,7 @@ static void w_glGetIntegerv(unsigned pname, int *data)
     if (g_es31_shim && data) *data = 0;   /* a 3.1-only limit is an error on the 3.0 context, which writes nothing */
     r_glGetIntegerv(pname, data);
     if (g_es31_shim && pname == 0x821C /* GL_MINOR_VERSION */ && data && *data == 0) *data = g_es3_minor;
+    if (zink_es32_active() && pname == 0x821C /* GL_MINOR_VERSION */ && data && *data == 1) *data = 2;
     if (pname == 0x821D /* GL_NUM_EXTENSIONS */ && data && *data > 0) *data += copyimg_extra();
     /* Zink over MoltenVK says a uniform block may be ~1.4 GB (Metal's buffer limit). No phone says more than 64 KB, and an engine sizing
        or checking its constant buffers against that number (in int arithmetic) can turn shaders away: told 64 KB, as on Android GPUs. */

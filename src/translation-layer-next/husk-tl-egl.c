@@ -1213,14 +1213,6 @@ static bool ext_hidden(const char *name, size_t n)
             return true;
         }
     }
-    /* Zink on ES 3.1: UE5 checks GL_EXT_copy_image / GL_OES_copy_image to enable CopyImage, but only resolves
-       glCopyImageSubData when the context is ES 3.2, jumping to NULL if the extension is advertised on 3.1. */
-    if (g_zink && g_zink_es_ver > 0 && g_zink_es_ver < 32 &&
-        ((n == 17 && !strncmp(name, "GL_EXT_copy_image", n)) || (n == 17 && !strncmp(name, "GL_OES_copy_image", n)))) {
-        static atomic_int said;
-        if (!atomic_exchange(&said, 1)) tl_log_line("gl: Zink ES %d.%d: GL_EXT/OES_copy_image hidden (core glCopyImageSubData requires ES 3.2)", g_zink_es_ver / 10, g_zink_es_ver % 10);
-        return true;
-    }
     /* TL_GL_HIDE=GL_a,GL_b: more to leave out, for finding which an engine's choice depends on (which texture format it picks, say). */
     const char *extra = getenv("TL_GL_HIDE");
     while (extra && *extra) {
@@ -1242,6 +1234,7 @@ static const unsigned char *w_glGetString(unsigned name)
     if (!r_glGetString && a_eglGetProcAddress) r_glGetString = a_eglGetProcAddress("glGetString");
     const unsigned char *s = r_glGetString ? r_glGetString(name) : NULL;
     if (g_es31_shim && s && (name == 0x1F02 || name == 0x8B8C)) s = (const unsigned char *)es31_fix((const char *)s, name == 0x8B8C);
+    else if (zink_es32_active() && s && (name == 0x1F02 || name == 0x8B8C)) s = (const unsigned char *)zink_es32_fix((const char *)s, name == 0x8B8C);
     if (s && (name == 0x1F02 || name == 0x8B8C || name == 0x1F01 || name == 0x1F00)) {
         static atomic_int said[4];
         int k = name == 0x1F02 ? 0 : name == 0x8B8C ? 1 : name == 0x1F01 ? 2 : 3;
