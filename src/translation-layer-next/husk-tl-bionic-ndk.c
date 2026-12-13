@@ -685,13 +685,7 @@ static void iq_push(tl_ievent *e)
 void tl_inq_touch(int phase, int id, float x, float y)
 {
     iq_init();
-    if (!IQ.ready || !IQ.attached) {
-        static bool logged_drop = false;
-        if (phase == 0 && !logged_drop) { logged_drop = true; tl_log_line("ndk: touch dropped (ready=%d attached=%d)", IQ.ready, IQ.attached); }
-        return;
-    }
-    static int touch_log_n = 0;
-    if (phase == 0 && touch_log_n < 5) { touch_log_n++; tl_log_line("ndk: tl_inq_touch down id=%d (%.1f, %.1f)", id, x, y); }
+    if (!IQ.ready || !IQ.attached) return;
     pthread_mutex_lock(&IQ.mu);
     int idx = -1;
     for (int i = 0; i < IQ.nptr; i++) if (IQ.pid[i] == id) idx = i;
@@ -706,7 +700,8 @@ void tl_inq_touch(int phase, int id, float x, float y)
     else if (phase == 2) { IQ.px[idx] = x; IQ.py[idx] = y; action = IQ.nptr == 1 ? 1 /* UP */ : (6 /* POINTER_UP */ | (idx << 8)); }
     else action = 3;
     tl_ievent *e = calloc(1, sizeof(*e));
-    e->type = 2; e->source = 0x1002 /* touchscreen */; e->device = 1; e->action = action; e->nptr = IQ.nptr;
+    /* DeviceId 0 is the built-in touchscreen; UE5 treats >= 1 as an external mapped device and drops unmapped touches. */
+    e->type = 2; e->source = 0x1002 /* touchscreen */; e->device = 0; e->action = action; e->nptr = IQ.nptr;
     for (int i = 0; i < IQ.nptr; i++) { e->pid[i] = IQ.pid[i]; e->px[i] = IQ.px[i]; e->py[i] = IQ.py[i]; }
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); e->time = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
     if (phase == 2 || phase == 3) {                       /* the finger leaves the list after the event that says so */
@@ -743,7 +738,6 @@ static void b_AInputQueue_attachLooper(void *q, void *looper, int ident, void *c
 {
     (void)q;
     iq_init();
-    tl_log_line("ndk: AInputQueue_attachLooper looper=%p ident=%d cb=%p ready=%d", looper, ident, cb, IQ.ready);
     if (!IQ.ready || !looper) return;
     IQ.ident = ident; IQ.attached = true;
     b_ALooper_addFd(looper, IQ.rd, ident, ALOOPER_EVENT_INPUT, cb, data);
@@ -759,8 +753,6 @@ static int32_t b_AInputQueue_getEvent(void *q, void **ev)
     pthread_mutex_unlock(&IQ.mu);
     if (ev) *ev = e;
     if (e && IQ.ready) { char c; (void)!read(IQ.rd, &c, 1); }
-    static int get_log_n = 0;
-    if (e && get_log_n < 5) { get_log_n++; tl_log_line("ndk: AInputQueue_getEvent type=%d src=0x%x act=%d (%.1f, %.1f)", e->type, e->source, e->action, e->px[0], e->py[0]); }
     return e ? 0 : -1;
 }
 static int32_t b_AInputQueue_preDispatchEvent(void *q, void *ev) { (void)q; (void)ev; return 0; }
