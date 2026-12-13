@@ -1911,6 +1911,29 @@ static void *phantom_reserve(size_t len)
     return res;
 }
 
+/* Fallback for huge MAP_NORESERVE anonymous reservations (e.g. UE4's 48 GiB virtual address space reserve)
+ * that exceed iOS's per-process VA space: map as much as fits (down to 512 MiB) and let phantom_clamp()
+ * trim any later munmap() of the requested range. */
+static void *noreserve_reserve(size_t len, int prot, size_t *out_real)
+{
+    if (g_nphantom >= 4) return MAP_FAILED;
+    int mprot = prot_filter(prot, "mmap");
+    for (size_t try_len = (size_t)4 << 30; try_len >= ((size_t)512 << 20); try_len >>= 1) {
+        if (try_len > len) continue;
+        void *p = mmap(NULL, try_len, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p != MAP_FAILED) {
+            g_phantom[g_nphantom].base = (uintptr_t)p;
+            g_phantom[g_nphantom].len = len;
+            g_phantom[g_nphantom].real = try_len;
+            g_nphantom++;
+            *out_real = try_len;
+            tl_log_line("mm: a %#zx MAP_NORESERVE reservation was refused; gave %#zx at %p instead", len, try_len, p);
+            return p;
+        }
+    }
+    return MAP_FAILED;
+}
+
 /* How much of [a, a+l) is really mapped: the part of a phantom range past its real half is not. */
 static size_t phantom_clamp(uintptr_t a, size_t l)
 {
@@ -2099,7 +2122,15 @@ static void *b_mmap(void *addr, size_t len, int prot, int flags, int fd, long of
     void *r = refuse || (force_phantom && compressed_heap_request(len) && prot == 0 && (flags & 0x20) && !(flags & 0x10)) ? MAP_FAILED
             : shifted ? shifted_file_map(addr, len, prot_filter(prot, "mmap"), df, fd, off)
             : mmap(addr, len, prot_filter(prot, "mmap"), df, (flags & 0x20) ? -1 : fd, off);
-    if (r == MAP_FAILED && (errno == ENOMEM || force_phantom) && prot == 0 && (flags & 0x20) && !(flags & 0x10)) { r = phantom_reserve(len); if (r != MAP_FAILED) errno = 0; }
+    size_t anon_len = len;
+    if (r == MAP_FAILED && (errno == ENOMEM || force_phantom) && prot == 0 && (flags & 0x20) && !(flags & 0x10)) {
+        r = phantom_reserve(len);
+        if (r != MAP_FAILED) { errno = 0; anon_len = PHANTOM_HALF; }
+    }
+    if (r == MAP_FAILED && errno == ENOMEM && (flags & 0x4020) == 0x4020 && !(flags & 0x10) && len >= ((size_t)4 << 30)) {
+        r = noreserve_reserve(len, prot, &anon_len);
+        if (r != MAP_FAILED) errno = 0;
+    }
     TL_ERRNO_END();
     /* a file mapped executable (libffi's trampolines: its own library's code page, or a temporary file holding a copy): a phone
        can not make file pages executable, and a library's file offsets are not where the loader put its code, so the mapping
@@ -2109,7 +2140,7 @@ static void *b_mmap(void *addr, size_t len, int prot, int flags, int fd, long of
         TL_ERRNO_BEGIN(); munmap(r, len); TL_ERRNO_END();
         tl_set_guest_errno(13); r = MAP_FAILED;
     }
-    if (r != MAP_FAILED && (flags & 0x20)) anon_add(r, len);
+    if (r != MAP_FAILED && (flags & 0x20)) anon_add(r, anon_len);
     mm_trace("mmap", r, len, prot, flags);
     if (r == MAP_FAILED) tl_log_line("mm: mmap FAILED len=%#zx prot=%d flags=%#x errno=%d", len, prot, flags, errno);
     return r;
