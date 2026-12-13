@@ -307,6 +307,43 @@ static char *ieee_take(unsigned sh)
 static atomic_int g_ieee_done, g_ieee_undone;
 static _Thread_local bool t_ieee_off;   /* set while the shader is given back its source as written */
 
+/* On MoltenVK, Zink caps at OpenGL ES 3.1 (no geometryShader), so Mesa's GLSL compiler rejects "#version 320 es".
+ * Rewrite to "#version 310 es" and enable the ES 3.1 extensions that 3.20 made core. */
+static char *zink_320_to_310(const char *src, unsigned type)
+{
+    const char *ver = strstr(src, "#version 320 es");
+    if (!ver) return NULL;
+    static atomic_int said;
+    if (!atomic_exchange(&said, 1))
+        tl_log_line("gl: Zink: rewriting #version 320 es shaders to #version 310 es (context is OpenGL ES %d.%d)",
+                    g_zink_es_ver / 10, g_zink_es_ver % 10);
+    const char *eol = strchr(ver, '\n');
+    size_t head = eol ? (size_t)(eol - src) + 1 : strlen(src);
+    char exts[256];
+    size_t el = 0;
+    if (!strstr(src, "GL_EXT_gpu_shader5"))
+        el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_EXT_gpu_shader5 : enable\n");
+    if (!strstr(src, "GL_EXT_texture_buffer"))
+        el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_EXT_texture_buffer : enable\n");
+    if ((type == 0x8B30 || type == 0x8B31) && !strstr(src, "GL_EXT_shader_io_blocks"))
+        el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_EXT_shader_io_blocks : enable\n");
+    if (type == 0x8B30 && !strstr(src, "GL_OES_sample_variables"))
+        el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_OES_sample_variables : enable\n");
+    size_t n = strlen(src);
+    char *out = malloc(n + el + 2);
+    if (!out) return NULL;
+    memcpy(out, src, head);
+    out[ver - src + 9] = '3';
+    out[ver - src + 10] = '1';
+    out[ver - src + 11] = '0';
+    size_t o = head;
+    if (!eol && el) out[o++] = '\n';
+    if (el) { memcpy(out + o, exts, el); o += el; }
+    memcpy(out + o, src + head, n - head);
+    out[o + n - head] = 0;
+    return out;
+}
+
 static void (*r_glShaderSource)(unsigned, int, const char *const *, const int *);
 static void w_glShaderSource(unsigned sh, int count, const char *const *str, const int *len)
 {
@@ -324,6 +361,10 @@ static void w_glShaderSource(unsigned sh, int count, const char *const *str, con
     static void (*getiv)(unsigned, unsigned, int *);
     if (!getiv && a_eglGetProcAddress) getiv = a_eglGetProcAddress("glGetShaderiv");
     int type = 0; if (getiv) getiv(sh, 0x8B4F /* GL_SHADER_TYPE */, &type);
+    if (g_zink && g_zink_es_ver > 0 && g_zink_es_ver < 32) {
+        char *z31 = zink_320_to_310(cat, (unsigned)type);
+        if (z31) { free(cat); cat = z31; k = strlen(cat); }
+    }
     if (!t_ieee_off) {
         /* any rewrite that does not compile is undone in glCompileShader: it gets the source before both */
         char *sub = subnormal_rewrite(cat, (unsigned)type);

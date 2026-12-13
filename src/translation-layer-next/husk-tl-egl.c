@@ -58,6 +58,7 @@ static struct {
  * runs surfaceless here -- iOS has no window system it knows -- so a game's window is an off-screen buffer whose frames are put on
  * the window's Metal layer at each swap (tl_present_rgba). */
 static bool g_zink;
+static int g_zink_es_ver;
 /* when the game last presented a frame (CLOCK_MONOTONIC ns): Husk's Mesa reads it, through HUSK_ZINK_SWAP_CLOCK, to build new
  * pipelines in the background while frames are being shown, and at once while the game loads (scripts/patch_mesa_zink_async.py) */
 static _Atomic int64_t g_zink_swap_ns;
@@ -488,6 +489,7 @@ static EGLContext w_eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext share
         EGLContext ctx = make_ctx(d, cfg_real(c), share, at);
         int maj = 0, min = 0;
         for (int n = 0; at && at[n] != EGL_NONE && n < 36; n += 2) { if (at[n] == 0x3098) maj = at[n + 1]; if (at[n] == 0x30fb) min = at[n + 1]; }
+        if (ctx) { int v = maj * 10 + min; if (v > g_zink_es_ver) g_zink_es_ver = v; }
         tl_log_line("egl: Zink OpenGL ES %d.%d context (share %p) -> %p%s", maj, min, share, ctx, ctx ? "" : " (failed)");
         if (!ctx) tl_log_line("egl: eglGetError %#x", a_eglGetError());
         return ctx;
