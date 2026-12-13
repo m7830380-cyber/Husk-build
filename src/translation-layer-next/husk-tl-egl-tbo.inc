@@ -416,16 +416,18 @@ static void tbo_draw(void)
 }
 
 /* ---- buffer side: the calls that take a target */
+#define TBO_ES31_STORAGE(t) (g_es31_shim && (t) == 0x90D2 ? 0x8A11u : (t))
 static void *(*r_glMapBufferRange)(unsigned, long, long, unsigned);
 static void *w_glMapBufferRange(unsigned t, long off, long len, unsigned access)
 {
     if (TBO_ALIASED(t)) { int sv; unsigned a = tbo_alias_begin(0x8F37, &sv); void *p = r_glMapBufferRange(a, off, len, access); tbo_alias_end(a, sv); return p; }
-    return r_glMapBufferRange(t, off, len, access);
+    return r_glMapBufferRange(TBO_ES31_STORAGE(t), off, len, access);
 }
 static unsigned (*r_glUnmapBuffer)(unsigned);
 static unsigned w_glUnmapBuffer(unsigned t)
 {
     if (TBO_ALIASED(t)) { int sv; unsigned a = tbo_alias_begin(0x8F37, &sv); unsigned ok = r_glUnmapBuffer(a); tbo_alias_end(a, sv); tbo_dirty_buf(t_tbo_buf); return ok; }
+    t = TBO_ES31_STORAGE(t);
     unsigned ok = r_glUnmapBuffer(t);
     tbo_written(t);
     return ok;
@@ -434,6 +436,7 @@ static void (*r_glFlushMappedBufferRange)(unsigned, long, long);
 static void w_glFlushMappedBufferRange(unsigned t, long off, long len)
 {
     if (TBO_ALIASED(t)) { int sv; unsigned a = tbo_alias_begin(0x8F37, &sv); r_glFlushMappedBufferRange(a, off, len); tbo_alias_end(a, sv); tbo_dirty_buf(t_tbo_buf); return; }
+    t = TBO_ES31_STORAGE(t);
     r_glFlushMappedBufferRange(t, off, len);
     tbo_written(t);
 }
@@ -443,11 +446,12 @@ static void w_glCopyBufferSubData(unsigned rt, unsigned wt, long ro, long wo, lo
     if ((rt == TBO_TARGET || wt == TBO_TARGET) && tbo_on() && tbo_init()) {
         unsigned other = rt == TBO_TARGET ? wt : rt, alias = other == 0x8F37 ? 0x8F36u : 0x8F37u;
         int sv; tbo_alias_begin(alias, &sv);
-        r_glCopyBufferSubData(rt == TBO_TARGET ? alias : rt, wt == TBO_TARGET ? alias : wt, ro, wo, n);
+        r_glCopyBufferSubData(rt == TBO_TARGET ? alias : TBO_ES31_STORAGE(rt), wt == TBO_TARGET ? alias : TBO_ES31_STORAGE(wt), ro, wo, n);
         tbo_alias_end(alias, sv);
-        if (wt == TBO_TARGET) tbo_dirty_buf(t_tbo_buf); else tbo_written(wt);
+        if (wt == TBO_TARGET) tbo_dirty_buf(t_tbo_buf); else tbo_written(TBO_ES31_STORAGE(wt));
         return;
     }
+    rt = TBO_ES31_STORAGE(rt); wt = TBO_ES31_STORAGE(wt);
     r_glCopyBufferSubData(rt, wt, ro, wo, n);
     tbo_written(wt);
 }
@@ -455,19 +459,19 @@ static void (*r_glGetBufferParameteriv)(unsigned, unsigned, int *);
 static void w_glGetBufferParameteriv(unsigned t, unsigned pname, int *v)
 {
     if (TBO_ALIASED(t)) { int sv; unsigned a = tbo_alias_begin(0x8F37, &sv); r_glGetBufferParameteriv(a, pname, v); tbo_alias_end(a, sv); return; }
-    r_glGetBufferParameteriv(t, pname, v);
+    r_glGetBufferParameteriv(TBO_ES31_STORAGE(t), pname, v);
 }
 static void (*r_glGetBufferParameteri64v)(unsigned, unsigned, int64_t *);
 static void w_glGetBufferParameteri64v(unsigned t, unsigned pname, int64_t *v)
 {
     if (TBO_ALIASED(t)) { int sv; unsigned a = tbo_alias_begin(0x8F37, &sv); r_glGetBufferParameteri64v(a, pname, v); tbo_alias_end(a, sv); return; }
-    r_glGetBufferParameteri64v(t, pname, v);
+    r_glGetBufferParameteri64v(TBO_ES31_STORAGE(t), pname, v);
 }
 static void (*r_glGetBufferPointerv)(unsigned, unsigned, void **);
 static void w_glGetBufferPointerv(unsigned t, unsigned pname, void **v)
 {
     if (TBO_ALIASED(t)) { int sv; unsigned a = tbo_alias_begin(0x8F37, &sv); r_glGetBufferPointerv(a, pname, v); tbo_alias_end(a, sv); return; }
-    r_glGetBufferPointerv(t, pname, v);
+    r_glGetBufferPointerv(TBO_ES31_STORAGE(t), pname, v);
 }
 
 /* glGetIntegerv: the texture-buffer state and limits, which ANGLE does not know; true when answered here */
