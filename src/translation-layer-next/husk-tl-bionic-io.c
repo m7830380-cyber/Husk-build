@@ -1925,9 +1925,18 @@ static void *noreserve_reserve(size_t len, int prot, size_t *out_real)
 {
     if (g_nphantom >= 4) return MAP_FAILED;
     int mprot = prot_filter(prot, "mmap");
+    static const uintptr_t hints[] = { 0x300000000ull, 0x400000000ull, 0x280000000ull };
     for (size_t try_len = (size_t)64 << 20; try_len >= ((size_t)16 << 20); try_len >>= 1) {
         if (try_len > len) continue;
-        void *p = mmap((void *)((uintptr_t)4 << 30), try_len, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
+        void *p = MAP_FAILED;
+        for (size_t h = 0; h < sizeof(hints) / sizeof(hints[0]); h++) {
+            vm_address_t va = (vm_address_t)hints[h];
+            if (vm_allocate(mach_task_self(), &va, try_len, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+                if (mprot != (PROT_READ | PROT_WRITE)) mprotect((void *)va, try_len, mprot);
+                p = (void *)va;
+                break;
+            }
+        }
         if (p == MAP_FAILED) p = mmap(NULL, try_len, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
         if (p != MAP_FAILED) {
             g_phantom[g_nphantom].base = (uintptr_t)p;
@@ -1947,6 +1956,8 @@ static void *noreserve_reserve(size_t len, int prot, size_t *out_real)
 bool tl_mm_phantom_fault(uintptr_t addr)
 {
     static atomic_flag lock = ATOMIC_FLAG_INIT;
+    static _Thread_local uintptr_t tl_last_mincore_page = 0;
+    static int log_ok = 0, log_fail = 0;
     while (atomic_flag_test_and_set_explicit(&lock, memory_order_acquire)) {}
     bool handled = false;
     for (int i = 0; i < g_nphantom; i++) {
@@ -1968,10 +1979,24 @@ bool tl_mm_phantom_fault(uintptr_t addr)
         }
         if (kr == KERN_SUCCESS) {
             if (g_phantom[i].prot != (PROT_READ | PROT_WRITE)) mprotect((void *)va, sz, g_phantom[i].prot);
+            tl_last_mincore_page = 0;
+            if (log_ok < 8) {
+                log_ok++;
+                tl_log_line("mm: phantom fault #%d at %p (+%#lx) -> mapped %#zx at %p",
+                            log_ok, (void *)addr, (unsigned long)(addr - b), sz, (void *)va);
+            }
             handled = true;
         } else {
+            uintptr_t page = addr & ~(pg - 1);
             char vec = 0;
-            if (mincore((void *)(addr & ~(pg - 1)), pg, &vec) == 0) handled = true;
+            if (page != tl_last_mincore_page && mincore((void *)page, pg, &vec) == 0) {
+                tl_last_mincore_page = page;
+                handled = true;
+            } else if (log_fail < 4) {
+                log_fail++;
+                tl_log_line("mm: phantom fault FAILED at %p (+%#lx), kr=%d",
+                            (void *)addr, (unsigned long)(addr - b), (int)kr);
+            }
         }
         break;
     }
