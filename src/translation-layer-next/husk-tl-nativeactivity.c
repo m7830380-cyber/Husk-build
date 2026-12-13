@@ -32,6 +32,7 @@ void tl_nwindow_configure(int w, int h, void *layer);
 void *tl_nwindow_get(void);
 void tl_ue4_hle_install(const char *pkg, const char *apk, const char *data, const char *ext_files);
 void tl_ue4_set_activity(jobj *activity);
+void tl_ue4_set_display(int w, int h);
 const char *tl_ue4_meta(const char *key);
 
 #define CLS_UE4 "com/epicgames/ue4/GameActivity"
@@ -350,6 +351,7 @@ bool tl_na_start(const tl_ga_config *cfg)
         tl_hle_set_activity(N.activity);
         return start_generic();
     }
+    tl_ue4_set_display(N.cfg.width, N.cfg.height);
     tl_ue4_hle_install(cfg->package_name, cfg->apk_path, cfg->data_dir, N.ext_dir);
     drop_empty_saves(N.data, 0);
 
@@ -454,6 +456,11 @@ static void *ui_main(void *arg)
         typedef void (*win_fn)(void *env, void *self, uint8_t portrait, int depth);
         win_fn set_window_info = (win_fn)NATIVE("nativeSetWindowInfo", "(ZI)V");
         if (set_window_info) set_window_info(env, activity, N.cfg.width < N.cfg.height, 24);
+        else {
+            typedef void (*win5_fn)(void *env, void *self, uint8_t portrait, int depth, int propagate_alpha);
+            win5_fn set_window_info5 = (win5_fn)NATIVE("nativeSetWindowInfo", "(ZII)V");
+            if (set_window_info5) set_window_info5(env, activity, N.cfg.width < N.cfg.height, 24, 0);
+        }
         typedef void (*sv_fn)(void *env, void *self, int w, int h);
         sv_fn set_surface = (sv_fn)NATIVE("nativeSetSurfaceViewInfo", "(II)V");
         if (set_surface) set_surface(env, activity, N.cfg.width, N.cfg.height);

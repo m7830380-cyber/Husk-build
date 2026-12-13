@@ -43,10 +43,18 @@ static const struct { const char *key, *value; } k_meta[] = {
     { "com.epicgames.ue4.GameActivity.StartupPermissions", "" },
 };
 const char *tl_hle_manifest_meta(const char *key);
+static int g_disp_w = 1280, g_disp_h = 720;
+void tl_ue4_set_display(int w, int h) { if (w > 0) g_disp_w = w; if (h > 0) g_disp_h = h; }
+
 const char *tl_ue4_meta(const char *key)
 {
     /* Not in the manifest: GameActivity computes it from the display's metrics. x dpi, y dpi. */
     if (!strcmp(key, "ue4.displaymetrics.dpi") || !strcmp(key, "unreal.displaymetrics.dpi")) return "440.0,440.0";
+    if (!strcmp(key, "ue4.display") || !strcmp(key, "unreal.display")) {
+        static char disp[64];
+        snprintf(disp, sizeof(disp), "realWidth;%d;realHeight;%d", g_disp_w, g_disp_h);
+        return disp;
+    }
     /* Likewise AudioManager's answers (PROPERTY_OUTPUT_FRAMES_PER_BUFFER, PROPERTY_OUTPUT_SAMPLE_RATE) and the display's refresh rate. A zero buffer size is not an
      * answer the engine can survive: it rounds its callback buffer up to a multiple of it, and a multiple of zero is never reached. */
     if (!strcmp(key, "audiomanager.framesPerBuffer")) return "256";
@@ -180,6 +188,8 @@ static void GA_false(tl_jcall *c) { c->ret = vz(0); }
 static void GA_true(tl_jcall *c) { c->ret = vz(1); }
 static void GA_zero(tl_jcall *c) { c->ret = vi(0); }
 static void GA_nullObj(tl_jcall *c) { c->ret.l = NULL; }
+static void GA_void(tl_jcall *c) { (void)c; }
+static void GA_sharedPrefString(tl_jcall *c) { c->ret = vl(c->args[2].l ? tl_jni_ref(c->args[2].l) : tl_jni_new_string("")); }
 static void GA_emptyString(tl_jcall *c) { c->ret = vl(tl_jni_new_string("")); }
 static void GA_commandLine(tl_jcall *c) { c->ret = vl(tl_jni_new_string(getenv("TL_UE4_CMDLINE") ? getenv("TL_UE4_CMDLINE") : "")); }
 static void GA_fontDir(tl_jcall *c) { c->ret = vl(tl_jni_new_string("/system/fonts/")); }
@@ -257,6 +267,10 @@ static const tl_jhle k_hle[] = {
     M_(CLS, "AndroidThunkJava_IapIsAllowedToMakePurchases", "()Z", GA_false),
     M_(CLS, "AndroidThunkJava_GooglePAD_Available", "()Z", GA_false),
     M_(CLS, "AndroidThunkJava_IsAllowedRemoteNotifications", "()Z", GA_false),
+    M_(CLS, "AndroidThunkJava_GetSharedPreferenceString", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", GA_sharedPrefString),
+    M_(CLS, "AndroidThunkJava_GetIntentDataAsString", "()Ljava/lang/String;", GA_nullObj),
+    M_(CLS, "AndroidThunkJava_AddNetworkListener", "()V", GA_void),
+    M_(CLS, "createGameControllerManager", "()Z", GA_false),
     { NULL, NULL, NULL, NULL }
 };
 
