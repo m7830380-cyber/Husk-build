@@ -1343,14 +1343,36 @@ static void w_glCompileShader(unsigned sh)
     char *src = calloc(1, (size_t)slen + 2);
     if (slen > 0) getsrc(sh, slen, &got, src);
     for (char *q = log; *q; q++) if (*q == '\n') *q = '|';
-    tl_log_line("gl: shader %u failed to compile (%d bytes of source): %.380s", sh, slen, log);
-    /* the source lines the first errors point at ("ERROR: 0:<line>:"), and the version line, so a log shows what did not compile */
+    /* Skip leading warnings (e.g. Mesa uninitialized-var warnings) so the first error line is always visible. */
+    const char *show_log = log;
+    const char *err = strstr(log, "error:");
+    if (!err) err = strstr(log, "ERROR:");
+    if (err) {
+        const char *ls = err;
+        while (ls > log && ls[-1] != '|') ls--;
+        show_log = ls;
+    }
+    tl_log_line("gl: shader %u failed to compile (%d bytes of source): %.380s", sh, slen, show_log);
+    /* the source lines the first errors point at ("ERROR: 0:<line>:" or Mesa "0:<line>(<col>): error:"), and the version line */
     if (n < 4) {
         int lines[3], nl = 0;
         for (const char *e = log; nl < 3 && (e = strstr(e, "ERROR: 0:")); e += 9) {
             int ln = atoi(e + 9);
             bool dup = false; for (int i = 0; i < nl; i++) dup |= lines[i] == ln;
             if (ln > 0 && !dup) lines[nl++] = ln;
+        }
+        for (const char *p = log; nl < 3 && *p; ) {
+            const char *sep = strchr(p, '|');
+            size_t plen = sep ? (size_t)(sep - p) : strlen(p);
+            if (!strncmp(p, "0:", 2)) {
+                const char *errp = strstr(p, "error:");
+                if (errp && (size_t)(errp - p) < plen) {
+                    int ln = atoi(p + 2);
+                    bool dup = false; for (int i = 0; i < nl; i++) dup |= lines[i] == ln;
+                    if (ln > 0 && !dup) lines[nl++] = ln;
+                }
+            }
+            p = sep ? sep + 1 : p + plen;
         }
         int ln = 1; const char *l = src;
         while (l && *l) {

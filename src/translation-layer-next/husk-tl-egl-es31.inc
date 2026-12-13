@@ -343,16 +343,22 @@ static char *zink_320_to_310(const char *src, unsigned type)
                     g_zink_es_ver / 10, g_zink_es_ver % 10);
     const char *eol = strchr(ver, '\n');
     size_t head = eol ? (size_t)(eol - src) + 1 : strlen(src);
-    char exts[256];
+    char exts[512];
     size_t el = 0;
     if (!strstr(src, "GL_EXT_gpu_shader5"))
         el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_EXT_gpu_shader5 : enable\n");
     if (!strstr(src, "GL_EXT_texture_buffer"))
         el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_EXT_texture_buffer : enable\n");
+    if (!strstr(src, "GL_OES_shader_image_atomic"))
+        el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_OES_shader_image_atomic : enable\n");
+    if (!strstr(src, "GL_OES_texture_storage_multisample_2d_array"))
+        el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_OES_texture_storage_multisample_2d_array : enable\n");
     if ((type == 0x8B30 || type == 0x8B31) && !strstr(src, "GL_EXT_shader_io_blocks"))
         el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_EXT_shader_io_blocks : enable\n");
     if (type == 0x8B30 && !strstr(src, "GL_OES_sample_variables"))
         el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_OES_sample_variables : enable\n");
+    if (type == 0x8B30 && !strstr(src, "GL_OES_shader_multisample_interpolation"))
+        el += (size_t)snprintf(exts + el, sizeof(exts) - el, "#extension GL_OES_shader_multisample_interpolation : enable\n");
     size_t n = strlen(src);
     char *out = malloc(n + el + 2);
     if (!out) return NULL;
