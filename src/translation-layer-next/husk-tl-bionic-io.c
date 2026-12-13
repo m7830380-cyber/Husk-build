@@ -1925,19 +1925,21 @@ static void *noreserve_reserve(size_t len, int prot, size_t *out_real)
 {
     if (g_nphantom >= 4) return MAP_FAILED;
     int mprot = prot_filter(prot, "mmap");
-    static const uintptr_t hints[] = { 0x300000000ull, 0x400000000ull, 0x280000000ull };
     for (size_t try_len = (size_t)64 << 20; try_len >= ((size_t)16 << 20); try_len >>= 1) {
         if (try_len > len) continue;
         void *p = MAP_FAILED;
-        for (size_t h = 0; h < sizeof(hints) / sizeof(hints[0]); h++) {
-            vm_address_t va = (vm_address_t)hints[h];
+        for (uintptr_t a = 0x320000000ull; a <= 0x700000000ull; a += 0x04000000ull) {
+            vm_address_t va = (vm_address_t)a;
             if (vm_allocate(mach_task_self(), &va, try_len, VM_FLAGS_FIXED) == KERN_SUCCESS) {
                 if (mprot != (PROT_READ | PROT_WRITE)) mprotect((void *)va, try_len, mprot);
                 p = (void *)va;
                 break;
             }
         }
-        if (p == MAP_FAILED) p = mmap(NULL, try_len, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p == MAP_FAILED) {
+            tl_log_line("mm: noreserve_reserve(%#zx) fixed probes 0x320000000..0x700000000 all failed, falling back to mmap(NULL)", try_len);
+            p = mmap(NULL, try_len, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
+        }
         if (p != MAP_FAILED) {
             g_phantom[g_nphantom].base = (uintptr_t)p;
             g_phantom[g_nphantom].len = len;
