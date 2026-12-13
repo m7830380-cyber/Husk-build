@@ -341,6 +341,12 @@ const char *tl_path_resolve(const char *path, char *buf, size_t n)
         }
         return buf;
     }
+    /* Hide Apple's /System/Library (e.g. CoreServices/SystemVersion.plist) from the Android guest so libraries like Python's
+     * platform.mac_ver() don't misidentify iOS as macOS. */
+    if (!strncmp(path, "/System/Library", 15) && (path[15] == 0 || path[15] == '/')) {
+        snprintf(buf, n, "%s/.husk-no-system-library", tl_data_dir());
+        return buf;
+    }
     return path;
 }
 
