@@ -51,6 +51,12 @@ enum HuskLog {
             .appendingPathComponent("husk.log")
     }
 
+    /// Directory where per-app, per-run logs are archived (`Documents/Logs`).
+    static var logsDirectoryURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Logs", isDirectory: true)
+    }
+
     static func recentLines(_ n: Int = 400) -> [String] {
         ringLock.lock(); defer { ringLock.unlock() }
         return Array(ring.suffix(n))
@@ -118,7 +124,38 @@ enum HuskLog {
 
     /// Force everything out to disk.
     static func flushNow() {
+        fflush(stdout)
+        fflush(stderr)
         if logFD >= 0 { fsync(logFD) }
+    }
+
+    /// Current byte sizes of `husk.log` and `husk-native.log` after flushing.
+    static func currentFileOffsets() -> (log: UInt64, native: UInt64) {
+        flushNow()
+        return (fileSize(of: logFileURL), fileSize(of: nativeLogURL))
+    }
+
+    private static func fileSize(of url: URL) -> UInt64 {
+        var st = stat()
+        guard stat(url.path, &st) == 0, st.st_size > 0 else { return 0 }
+        return UInt64(st.st_size)
+    }
+
+    /// Reads a log file starting from `offset`, capping at `maxBytes` from the tail.
+    static func readSlice(of url: URL, from offset: UInt64, maxBytes: Int = 8 * 1024 * 1024) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+        let size = (try? fh.seekToEnd()) ?? 0
+        guard size > 0 else { return "" }
+        var start = min(offset, size)
+        var prefix = ""
+        if size - start > UInt64(maxBytes) {
+            start = size - UInt64(maxBytes)
+            prefix = "[... truncated earlier output ...]\n"
+        }
+        try? fh.seek(toOffset: start)
+        let data = (try? fh.readToEnd()) ?? Data()
+        return prefix + String(decoding: data, as: UTF8.self)
     }
 
     /// Point stdout and stderr at a pipe we drain ourselves.

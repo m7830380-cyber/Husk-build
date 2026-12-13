@@ -20,6 +20,8 @@ final class CrashReport: ObservableObject {
         let when: Date?
         /// The previous run's last lines, for the sheet.
         let excerpt: [String]
+        let logOffset: UInt64
+        let nativeOffset: UInt64
     }
 
     enum Cause {
@@ -51,6 +53,14 @@ final class CrashReport: ObservableObject {
                 return d.detail
             }
         }
+        var fileTag: String {
+            switch self {
+            case .signal(let s): return "crash-sig\(s)"
+            case .startFailed: return "crash-startFailed"
+            case .unknown: return "crash-unknown"
+            case .diagnosed(let d): return "crash-\(d.kind.rawValue)"
+            }
+        }
     }
 
     @Published var pending: Report?
@@ -62,6 +72,9 @@ final class CrashReport: ObservableObject {
     // MARK: the note
 
     private static var running: TLApp?
+    private static var runStartTime: Date?
+    private static var runLogOffset: UInt64 = 0
+    private static var runNativeOffset: UInt64 = 0
     private static var observers: [NSObjectProtocol] = []
 
     /// A game is starting: if Husk ends before `gameEnded`, the next launch will say so.
@@ -71,7 +84,12 @@ final class CrashReport: ObservableObject {
     /// no background notice at all (it is merely inactive while the switcher is up), which read as a crash every time
     /// (a Geometry Dash session closed that way). The note goes when Husk stops being active and comes back with it.
     static func gameStarted(_ app: TLApp) {
+        if running != nil { gameEnded() }
         running = app
+        runStartTime = Date()
+        let offsets = HuskLog.currentFileOffsets()
+        runLogOffset = offsets.log
+        runNativeOffset = offsets.native
         writeMarker()
         if observers.isEmpty {
             let nc = NotificationCenter.default
@@ -86,14 +104,55 @@ final class CrashReport: ObservableObject {
 
     private static func writeMarker() {
         guard let app = running else { return }
-        let info: [String: Any] = ["id": app.id, "label": app.label, "time": Date().timeIntervalSince1970]
+        let info: [String: Any] = [
+            "id": app.id,
+            "label": app.label,
+            "time": (runStartTime ?? Date()).timeIntervalSince1970,
+            "logOffset": runLogOffset,
+            "nativeOffset": runNativeOffset,
+        ]
         if let data = try? JSONSerialization.data(withJSONObject: info) { try? data.write(to: marker, options: .atomic) }
     }
 
-    /// The game was closed the normal way.
+    /// The game was closed the normal way; archive its run log for bulk inspection.
     static func gameEnded() {
+        let app = running
+        let started = runStartTime
+        let logOffset = runLogOffset
+        let nativeOffset = runNativeOffset
         running = nil
+        runStartTime = nil
+        runLogOffset = 0
+        runNativeOffset = 0
         try? FileManager.default.removeItem(at: marker)
+
+        guard let app else { return }
+        let huskSlice = HuskLog.readSlice(of: HuskLog.logFileURL, from: logOffset) ?? ""
+        let nativeSlice = HuskLog.readSlice(of: HuskLog.nativeLogURL, from: nativeOffset) ?? ""
+        let what: String
+        let statusTag: String
+        if let d = AppDiagnosis.fromLog(huskSlice + "\n" + nativeSlice) {
+            what = d.title
+            statusTag = "failed-\(d.kind.rawValue)"
+        } else if huskSlice.contains("the game could not be started") || huskSlice.contains("native: launch refused") {
+            what = "The game could not start"
+            statusTag = "failed"
+        } else {
+            what = "Ended"
+            statusTag = "ended"
+        }
+        saveRunLog(
+            game: app.label,
+            appID: app.id,
+            packageName: app.packageName,
+            apks: app.apks,
+            engine: app.report?.nativeEngine.map { "\($0)" },
+            what: what,
+            statusTag: statusTag,
+            started: started,
+            huskLog: huskSlice,
+            nativeLog: nativeSlice
+        )
     }
 
     /// At launch: was a game running when Husk last ended?
@@ -101,8 +160,10 @@ final class CrashReport: ObservableObject {
         guard let data = try? Data(contentsOf: Self.marker),
               let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         try? FileManager.default.removeItem(at: Self.marker)
-        let lines = ((try? String(contentsOf: Self.previousLogURL, encoding: .utf8)) ?? "")
-            .split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        let logOffset = (info["logOffset"] as? NSNumber)?.uint64Value ?? 0
+        let nativeOffset = (info["nativeOffset"] as? NSNumber)?.uint64Value ?? 0
+        let huskText = HuskLog.readSlice(of: Self.previousLogURL, from: logOffset) ?? ""
+        let lines = huskText.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
         var cause = Cause.unknown
         if let fatal = lines.last(where: { $0.contains("*** FATAL SIGNAL") }),
            let n = fatal.split(separator: " ").compactMap({ Int($0) }).first {
@@ -111,17 +172,36 @@ final class CrashReport: ObservableObject {
             cause = .startFailed
         }
         // The native output too: what a game said as it died (an engine giving up) is there, and may not be in husk.log yet
-        let native = (try? Data(contentsOf: HuskLog.previousNativeLogURL)).map { String(decoding: $0, as: UTF8.self) } ?? ""
-        if let d = AppDiagnosis.fromLog(lines.joined(separator: "\n") + "\n" + native) { cause = .diagnosed(d) }
+        let native = HuskLog.readSlice(of: HuskLog.previousNativeLogURL, from: nativeOffset) ?? ""
+        if let d = AppDiagnosis.fromLog(huskText + "\n" + native) { cause = .diagnosed(d) }
         let time = (info["time"] as? Double).map { Date(timeIntervalSince1970: $0) }
-        pending = Report(game: info["label"] as? String ?? "A game", appID: info["id"] as? String ?? "",
-                         cause: cause, when: time, excerpt: Array(Self.interesting(lines).suffix(14)))
-        HuskLog.log("crash", "\(pending!.game) did not close normally last run: \(cause.title)")
+        let game = info["label"] as? String ?? "A game"
+        let appID = info["id"] as? String ?? ""
+        let report = Report(
+            game: game, appID: appID, cause: cause, when: time,
+            excerpt: Array(Self.interesting(lines).suffix(14)),
+            logOffset: logOffset, nativeOffset: nativeOffset
+        )
+        pending = report
+        HuskLog.log("crash", "\(report.game) did not close normally last run: \(cause.title)")
+        let app = TranslationLayerStore.shared.apps.first(where: { $0.id == appID })
+        Self.saveRunLog(
+            game: game,
+            appID: appID,
+            packageName: app?.packageName,
+            apks: app?.apks ?? [],
+            engine: app?.report?.nativeEngine.map { "\($0)" },
+            what: cause.title,
+            statusTag: cause.fileTag,
+            started: time,
+            huskLog: huskText.isEmpty ? "(not kept)\n" : huskText,
+            nativeLog: native.isEmpty ? "(none)\n" : native
+        )
         switch cause {
-        case .signal: GameStatusStore.shared.record(pending!.appID, .crashed)
-        case .startFailed: GameStatusStore.shared.record(pending!.appID, .failed)
+        case .signal: GameStatusStore.shared.record(appID, .crashed)
+        case .startFailed: GameStatusStore.shared.record(appID, .failed)
         case .unknown: break
-        case .diagnosed(let d): GameStatusStore.shared.record(pending!.appID, .crashed, diagnosis: d)
+        case .diagnosed(let d): GameStatusStore.shared.record(appID, .crashed, diagnosis: d)
         }
     }
 
@@ -137,30 +217,114 @@ final class CrashReport: ObservableObject {
 
     /// Everything in one text file: what happened, this device, and both logs of the run that ended.
     static func writeReport(_ r: Report) -> URL? {
+        let app = TranslationLayerStore.shared.apps.first(where: { $0.id == r.appID })
+        let huskText = HuskLog.readSlice(of: previousLogURL, from: r.logOffset) ?? "(not kept)\n"
+        let nativeText = HuskLog.readSlice(of: HuskLog.previousNativeLogURL, from: r.nativeOffset) ?? "(none)\n"
+        let text = formatReportText(
+            game: r.game,
+            packageName: app?.packageName,
+            apks: app?.apks ?? [],
+            engine: app?.report?.nativeEngine.map { "\($0)" },
+            what: r.cause.title,
+            started: r.when,
+            huskLog: huskText.isEmpty ? "(not kept)\n" : huskText,
+            nativeLog: nativeText.isEmpty ? "(none)\n" : nativeText
+        )
+        let safe = sanitizeFilename(r.game)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Husk crash report - \(safe).txt")
+        do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { return nil }
+        return url
+    }
+
+    private static func formatReportText(
+        game: String,
+        packageName: String?,
+        apks: [String],
+        engine: String?,
+        what: String,
+        started: Date?,
+        huskLog: String,
+        nativeLog: String
+    ) -> String {
         let info = Bundle.main.infoDictionary ?? [:]
         var text = """
-        Husk crash report
-        =================
-        Game     : \(r.game)
-        What     : \(r.cause.title)
-        Started  : \(r.when.map { ISO8601DateFormatter().string(from: $0) } ?? "?")
+        Husk run report
+        ===============
+        Game     : \(game)
+        What     : \(what)
+        Started  : \(started.map { ISO8601DateFormatter().string(from: $0) } ?? "?")
         Husk     : \(info["CFBundleShortVersionString"] as? String ?? "?") (\(info["CFBundleVersion"] as? String ?? "?")) \(info["HuskBuildCommit"] as? String ?? "")
         Device   : \(HuskLog.deviceModel), \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)
 
         """
-        if let app = TranslationLayerStore.shared.apps.first(where: { $0.id == r.appID }) {
-            text += "Package  : \(app.packageName ?? "?")\n"
-            text += "APKs     : \(app.apks.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))\n"
-            text += "Engine   : \(app.report?.nativeEngine.map { "\($0)" } ?? "?")\n"
-        }
+        if let packageName { text += "Package  : \(packageName)\n" }
+        if !apks.isEmpty { text += "APKs     : \(apks.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))\n" }
+        if let engine { text += "Engine   : \(engine)\n" }
         text += "\n---- husk.log of that run ----\n"
-        text += (try? String(contentsOf: previousLogURL, encoding: .utf8)) ?? "(not kept)\n"
+        text += huskLog
+        if !huskLog.hasSuffix("\n") { text += "\n" }
         text += "\n---- native output of that run ----\n"
-        text += (try? String(contentsOf: HuskLog.previousNativeLogURL, encoding: .utf8)) ?? "(none)\n"
-        let safe = r.game.replacingOccurrences(of: "/", with: "-")
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Husk crash report - \(safe).txt")
-        do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { return nil }
-        return url
+        text += nativeLog
+        if !nativeLog.hasSuffix("\n") { text += "\n" }
+        return text
+    }
+
+    private static let runDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        return f
+    }()
+
+    private static func sanitizeFilename(_ name: String) -> String {
+        let bad = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        let cleaned = name.components(separatedBy: bad).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "Unknown" : String(cleaned.prefix(80))
+    }
+
+    /// Saves a self-contained log file for one app run under `Documents/Logs/<App>/`.
+    private static func saveRunLog(
+        game: String,
+        appID: String,
+        packageName: String?,
+        apks: [String],
+        engine: String?,
+        what: String,
+        statusTag: String,
+        started: Date?,
+        huskLog: String,
+        nativeLog: String
+    ) {
+        let folderLabel = packageName.map { "\(game) (\($0))" } ?? (game.isEmpty ? appID : game)
+        let dir = HuskLog.logsDirectoryURL.appendingPathComponent(sanitizeFilename(folderLabel), isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let stamp = runDateFormatter.string(from: started ?? Date())
+        let tag = sanitizeFilename(statusTag)
+        var url = dir.appendingPathComponent("\(stamp)_\(tag).txt")
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("\(stamp)_\(tag)-\(n).txt")
+            n += 1
+        }
+
+        let text = formatReportText(
+            game: game,
+            packageName: packageName,
+            apks: apks,
+            engine: engine,
+            what: what,
+            started: started,
+            huskLog: huskLog.isEmpty ? "(empty)\n" : huskLog,
+            nativeLog: nativeLog.isEmpty ? "(empty)\n" : nativeLog
+        )
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            HuskLog.log("log", "saved run log: Logs/\(dir.lastPathComponent)/\(url.lastPathComponent)")
+        } catch {
+            HuskLog.log("log", "failed to save run log: \(error.localizedDescription)")
+        }
     }
 }
 
