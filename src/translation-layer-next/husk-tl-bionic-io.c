@@ -1921,36 +1921,54 @@ static void *phantom_reserve(size_t len)
 /* Fallback for huge MAP_NORESERVE anonymous reservations (e.g. UE4's 48 GiB virtual address space reserve)
  * that exceed iOS's per-process VA space: reserve a modest base slice high in VA space and map further
  * 1 MiB chunks on demand in tl_mm_phantom_fault() when the guest touches higher offsets. */
+static void *probe_fixed_va(uintptr_t lo, uintptr_t hi, size_t len, int mprot)
+{
+    for (uintptr_t a = lo; a <= hi; a += 0x04000000ull) {
+        vm_address_t va = (vm_address_t)a;
+        if (vm_allocate(mach_task_self(), &va, len, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+            if (mprot != (PROT_READ | PROT_WRITE)) mprotect((void *)va, len, mprot);
+            return (void *)va;
+        }
+    }
+    return MAP_FAILED;
+}
+
 static void *noreserve_reserve(size_t len, int prot, size_t *out_real)
 {
     if (g_nphantom >= 4) return MAP_FAILED;
+    if (len > 2 * PHANTOM_HALF) husk_release_unused_compressed_heap();
     int mprot = prot_filter(prot, "mmap");
-    for (size_t try_len = (size_t)64 << 20; try_len >= ((size_t)16 << 20); try_len >>= 1) {
-        if (try_len > len) continue;
-        void *p = MAP_FAILED;
-        for (uintptr_t a = 0x320000000ull; a <= 0x700000000ull; a += 0x04000000ull) {
-            vm_address_t va = (vm_address_t)a;
-            if (vm_allocate(mach_task_self(), &va, try_len, VM_FLAGS_FIXED) == KERN_SUCCESS) {
-                if (mprot != (PROT_READ | PROT_WRITE)) mprotect((void *)va, try_len, mprot);
-                p = (void *)va;
-                break;
-            }
+    void *p = MAP_FAILED;
+    size_t real_len = 0;
+    uintptr_t ideal_max = (0xfc0000000ull > len) ? (0xfc0000000ull - len) : 0x3c0000000ull;
+    if (ideal_max >= 0x310000000ull) {
+        for (size_t try_len = (size_t)64 << 20; try_len >= ((size_t)1 << 20) && p == MAP_FAILED; try_len >>= 1) {
+            if (try_len > len) continue;
+            p = probe_fixed_va(0x310000000ull, ideal_max, try_len, mprot);
+            if (p != MAP_FAILED) real_len = try_len;
         }
-        if (p == MAP_FAILED) {
+    }
+    for (size_t try_len = (size_t)64 << 20; try_len >= ((size_t)16 << 20) && p == MAP_FAILED; try_len >>= 1) {
+        if (try_len > len) continue;
+        p = probe_fixed_va(0x320000000ull, 0x700000000ull, try_len, mprot);
+        if (p != MAP_FAILED) {
+            real_len = try_len;
+        } else {
             tl_log_line("mm: noreserve_reserve(%#zx) fixed probes 0x320000000..0x700000000 all failed, falling back to mmap(NULL)", try_len);
             p = mmap(NULL, try_len, mprot, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p != MAP_FAILED) real_len = try_len;
         }
-        if (p != MAP_FAILED) {
-            g_phantom[g_nphantom].base = (uintptr_t)p;
-            g_phantom[g_nphantom].len = len;
-            g_phantom[g_nphantom].real = try_len;
-            g_phantom[g_nphantom].prot = mprot;
-            g_phantom[g_nphantom].sparse = true;
-            g_nphantom++;
-            *out_real = try_len;
-            tl_log_line("mm: a %#zx MAP_NORESERVE reservation was refused; gave %#zx sparse at %p instead", len, try_len, p);
-            return p;
-        }
+    }
+    if (p != MAP_FAILED) {
+        g_phantom[g_nphantom].base = (uintptr_t)p;
+        g_phantom[g_nphantom].len = len;
+        g_phantom[g_nphantom].real = real_len;
+        g_phantom[g_nphantom].prot = mprot;
+        g_phantom[g_nphantom].sparse = true;
+        g_nphantom++;
+        *out_real = real_len;
+        tl_log_line("mm: a %#zx MAP_NORESERVE reservation was refused; gave %#zx sparse at %p instead", len, real_len, p);
+        return p;
     }
     return MAP_FAILED;
 }
