@@ -34,7 +34,9 @@ void tl_ue4_hle_install(const char *pkg, const char *apk, const char *data, cons
 void tl_ue4_set_activity(jobj *activity);
 const char *tl_ue4_meta(const char *key);
 
-#define CLS "com/epicgames/ue4/GameActivity"
+#define CLS_UE4 "com/epicgames/ue4/GameActivity"
+#define CLS_UE5 "com/epicgames/unreal/GameActivity"
+#define CLS (N.ue5 ? CLS_UE5 : CLS_UE4)
 
 /* android/native_activity.h */
 typedef struct ANativeActivity ANativeActivity;
@@ -74,7 +76,8 @@ static struct {
     ANativeActivity na;
     ANativeActivityCallbacks callbacks;
     bool vulkan;                           /* Unreal is told to use Vulkan (MoltenVK there, and the game packaged with Vulkan shaders) */
-    bool generic;                          /* a NativeActivity game of its own (no libUE4): nothing of Unreal is set up for it */
+    bool ue5;                              /* Unreal Engine 5 (libUnreal.so, com/epicgames/unreal/GameActivity) */
+    bool generic;                          /* a NativeActivity game of its own (no libUE4/libUnreal): nothing of Unreal is set up for it */
     char main_lib[64];                     /* the library that exports ANativeActivity_onCreate */
     void *window;
     pthread_t ui;
@@ -111,18 +114,21 @@ static bool stored_range(const char *apk, const char *entry, unsigned long long 
     return ok;
 }
 
+static inline const char *ue_lib_name(void) { return N.ue5 ? "libUnreal.so" : "libUE4.so"; }
+
 /* A native of GameActivity: registered by the library, or found by its JNI name. */
 static void *native_of(const char *name, const char *sig, const char *mangled)
 {
     void *fn = tl_jni_native(CLS, name, sig);
     if (!fn) {
-        tl_lib *lib = tl_ld_find_lib("libUE4.so");
+        tl_lib *lib = tl_ld_find_lib(ue_lib_name());
         if (lib) fn = tl_ld_sym(lib, mangled);
     }
-    if (!fn) tl_log_line("ue4: native %s%s is not provided by libUE4", name, sig);
+    if (!fn) tl_log_line("ue4: native %s%s is not provided by %s", name, sig, ue_lib_name());
     return fn;
 }
-#define NATIVE(name, sig) native_of(name, sig, "Java_com_epicgames_ue4_GameActivity_" name)
+#define NATIVE(name, sig) native_of(name, sig, N.ue5 ? "Java_com_epicgames_unreal_GameActivity_" name : "Java_com_epicgames_ue4_GameActivity_" name)
+#define NATIVE_OPT(name, sig) (tl_jni_native(CLS, name, sig))
 
 
 /*
@@ -320,7 +326,8 @@ bool tl_na_start(const tl_ga_config *cfg)
     int n = tl_dexidx_open(cfg->apk_path);
     tl_log_line("ue4: %d classes in the APK's DEX", n);
     if (!tl_ld_add_apk(cfg->apk_path)) return false;
-    N.generic = !tl_ld_has_lib("libUE4.so");
+    N.ue5 = !tl_ld_has_lib("libUE4.so") && tl_ld_has_lib("libUnreal.so");
+    N.generic = !tl_ld_has_lib("libUE4.so") && !N.ue5;
     if (!N.generic) {
         N.vulkan = !getenv("TL_UE4_NO_VULKAN") && (getenv("TL_UE4_FORCE_VULKAN") || tl_vk_available());
         if (N.vulkan && !getenv("TL_UE4_FORCE_VULKAN")) {
@@ -351,21 +358,21 @@ bool tl_na_start(const tl_ga_config *cfg)
     tl_ue4_set_activity(N.activity);
 
     /* GameActivity's static initialiser, and NativeActivity's loading of the library its manifest names. */
-    static const char *const libs[] = { "c++_shared", "EOSSDK", "UE4", NULL };
+    const char *const libs[] = { "c++_shared", "EOSSDK", N.ue5 ? "Unreal" : "UE4", NULL };
     for (int i = 0; libs[i]; i++) {
         if (!strcmp(libs[i], "EOSSDK") && !tl_ld_has_lib("libEOSSDK.so")) continue;      /* Epic Online Services: only the games that use it ship it */
         load_library(libs[i]);
         if (tl_jni_pending()) { tl_log_line("ue4: loading lib%s.so failed", libs[i]); return false; }
     }
-    if (!engine_is_64bit("libUE4.so")) return false;
+    if (!engine_is_64bit(ue_lib_name())) return false;
     if (!N.vulkan) {
-        tl_lib *ue = tl_ld_find_lib("libUE4.so");
+        tl_lib *ue = tl_ld_find_lib(ue_lib_name());
         if (ue) { patch_return(ue, "_ZN12FAndroidMisc15ShouldUseVulkanEv", 0); patch_return(ue, "_ZN12FAndroidMisc22ShouldUseDesktopVulkanEv", 0); }
     }
     /* ANGLE over Metal speaks OpenGL ES 3.0 and the engine's ES 3.1 shaders will not compile on it, so when MoltenVK is there the engine is asked for Vulkan -- also for a project
      * that defaults to OpenGL ES (bDetectVulkanByDefault off), which Minecraft Dungeons is. TL_UE4_NO_VULKAN opts out; TL_UE4_FORCE_VULKAN forces it even with no MoltenVK. */
     if (N.vulkan) {
-        tl_lib *ue = tl_ld_find_lib("libUE4.so");
+        tl_lib *ue = tl_ld_find_lib(ue_lib_name());
         if (ue) { patch_return(ue, "_ZN12FAndroidMisc15ShouldUseVulkanEv", 1); patch_return(ue, "_ZN12FAndroidMisc17IsVulkanAvailableEv", 1); }
     }
     tl_log_line("ue4: libraries loaded");
@@ -386,27 +393,41 @@ static void *ui_main(void *arg)
 
     /* GameActivity.onCreate, before it hands over to NativeActivity: the facts the engine wants to know. */
     if (!N.generic) {
-        typedef void (*ver_fn)(void *env, void *self, void *release, int sdk, void *a, void *b, void *c, void *d);
-        ver_fn set_version = (ver_fn)NATIVE("nativeSetAndroidVersionInformation", "(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
-        if (set_version) set_version(env, activity, tl_jni_new_string("14"), 34, tl_jni_new_string("Google"), tl_jni_new_string("Pixel 8"),
-                                     tl_jni_new_string("shiba"), tl_jni_new_string("google"));
+        typedef void (*ver7_fn)(void *env, void *self, void *release, int sdk, void *a, void *b, void *c, void *d, void *e);
+        typedef void (*ver6_fn)(void *env, void *self, void *release, int sdk, void *a, void *b, void *c, void *d);
+        ver7_fn set_ver7 = (ver7_fn)NATIVE_OPT("nativeSetAndroidVersionInformation", "(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+        if (set_ver7) {
+            set_ver7(env, activity, tl_jni_new_string("14"), 34, tl_jni_new_string("Google"), tl_jni_new_string("Pixel 8"),
+                     tl_jni_new_string("shiba"), tl_jni_new_string("google"), tl_jni_new_string("shiba"));
+        } else {
+            ver6_fn set_version = (ver6_fn)NATIVE("nativeSetAndroidVersionInformation", "(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+            if (set_version) set_version(env, activity, tl_jni_new_string("14"), 34, tl_jni_new_string("Google"), tl_jni_new_string("Pixel 8"),
+                                         tl_jni_new_string("shiba"), tl_jni_new_string("google"));
+        }
         typedef void (*glob_fn)(void *env, void *self, uint8_t ext, uint8_t pub, void *internal_path, void *external_path, uint8_t obb_in_apk, void *apk);
         glob_fn set_global = (glob_fn)NATIVE("nativeSetGlobalActivity", "(ZZLjava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V");
         if (set_global) set_global(env, activity, 1, 1, tl_jni_new_string(N.internal_dir), tl_jni_new_string(N.ext_dir), 0, tl_jni_new_string(N.apk));
         typedef void (*obb_fn)(void *env, void *self, void *project, void *package, int version, int patch, void *apptype);
         obb_fn set_obb = (obb_fn)NATIVE("nativeSetObbInfo", "(Ljava/lang/String;Ljava/lang/String;IILjava/lang/String;)V");
-        if (set_obb) set_obb(env, activity, tl_jni_new_string(tl_ue4_meta("com.epicgames.ue4.GameActivity.ProjectName") ? tl_ue4_meta("com.epicgames.ue4.GameActivity.ProjectName") : "ShooterGame"), tl_jni_new_string(N.pkg), OBB_VERSION, 0, tl_jni_new_string(""));
+        const char *proj = tl_ue4_meta(N.ue5 ? "com.epicgames.unreal.GameActivity.ProjectName" : "com.epicgames.ue4.GameActivity.ProjectName");
+        if (set_obb) set_obb(env, activity, tl_jni_new_string(proj ? proj : "ShooterGame"), tl_jni_new_string(N.pkg), OBB_VERSION, 0, tl_jni_new_string(""));
         typedef void (*obbp_fn)(void *env, void *self, void *a, void *b, void *c, void *d);
         obbp_fn set_obb_paths = (obbp_fn)NATIVE("nativeSetObbFilePaths", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
         if (set_obb_paths) set_obb_paths(env, activity, tl_jni_new_string(N.obb_file), tl_jni_new_string(""), tl_jni_new_string(""), tl_jni_new_string(""));
+        typedef void (*rules5_fn)(void *env, void *self, void *vars, void *bytes);
         typedef void (*rules_fn)(void *env, void *self, void *vars);
-        rules_fn set_rules = (rules_fn)NATIVE("nativeSetConfigRulesVariables", "([Ljava/lang/String;)V");
-        if (set_rules) set_rules(env, activity, tl_jni_new_obj_array(tl_jni_class("java/lang/String"), 0));
+        rules5_fn set_rules5 = (rules5_fn)NATIVE_OPT("nativeSetConfigRulesVariables", "([Ljava/lang/String;[B)V");
+        if (set_rules5) {
+            set_rules5(env, activity, tl_jni_new_obj_array(tl_jni_class("java/lang/String"), 0), tl_jni_new_prim_array('B', 0));
+        } else {
+            rules_fn set_rules = (rules_fn)NATIVE("nativeSetConfigRulesVariables", "([Ljava/lang/String;)V");
+            if (set_rules) set_rules(env, activity, tl_jni_new_obj_array(tl_jni_class("java/lang/String"), 0));
+        }
 
     }
 
     /* NativeActivity: the system calls the library's entry point with the activity it describes. */
-    tl_lib *lib = tl_ld_find_lib(N.generic ? N.main_lib : "libUE4.so");
+    tl_lib *lib = tl_ld_find_lib(N.generic ? N.main_lib : ue_lib_name());
     void (*on_create)(ANativeActivity *, void *, size_t) = lib ? tl_ld_sym(lib, "ANativeActivity_onCreate") : NULL;
     if (!on_create) { tl_log_line("na: the library has no ANativeActivity_onCreate"); return NULL; }
     jobj *assets = tl_hle_assets();

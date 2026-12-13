@@ -22,6 +22,7 @@ static jvalue vf(float f) { jvalue v; v.j = 0; v.f = f; return v; }
 static const char *S(const jobj *o) { const char *s = tl_jni_string(o); return s ? s : ""; }
 
 #define CLS "com/epicgames/ue4/GameActivity"
+#define CLS_UE5 "com/epicgames/unreal/GameActivity"
 
 static struct { char pkg[160], data[512], ext[700], apk[1024]; jobj *activity; } U;
 
@@ -45,27 +46,30 @@ const char *tl_hle_manifest_meta(const char *key);
 const char *tl_ue4_meta(const char *key)
 {
     /* Not in the manifest: GameActivity computes it from the display's metrics. x dpi, y dpi. */
-    if (!strcmp(key, "ue4.displaymetrics.dpi")) return "440.0,440.0";
+    if (!strcmp(key, "ue4.displaymetrics.dpi") || !strcmp(key, "unreal.displaymetrics.dpi")) return "440.0,440.0";
     /* Likewise AudioManager's answers (PROPERTY_OUTPUT_FRAMES_PER_BUFFER, PROPERTY_OUTPUT_SAMPLE_RATE) and the display's refresh rate. A zero buffer size is not an
      * answer the engine can survive: it rounds its callback buffer up to a multiple of it, and a multiple of zero is never reached. */
     if (!strcmp(key, "audiomanager.framesPerBuffer")) return "256";
     if (!strcmp(key, "audiomanager.optimalSampleRate")) return "48000";
-    if (!strcmp(key, "ue4.display.getRefreshRate")) return "60";
-    /* A setting forced from the environment ("key=value;key=value", keys without the com.epicgames.ue4.GameActivity. prefix), for trying things. */
+    if (!strcmp(key, "ue4.display.getRefreshRate") || !strcmp(key, "unreal.display.getRefreshRate")) return "60";
+    /* A setting forced from the environment ("key=value;key=value", keys without the com.epicgames.ue4/unreal.GameActivity. prefix), for trying things. */
+    const char *sub = NULL;
+    if (!strncmp(key, "com.epicgames.ue4.GameActivity.", 31)) sub = key + 31;
+    else if (!strncmp(key, "com.epicgames.unreal.GameActivity.", 34)) sub = key + 34;
     const char *force = getenv("TL_UE4_META");
-    if (force) {
-        static char buf[160]; size_t pl = strlen("com.epicgames.ue4.GameActivity.");
-        if (!strncmp(key, "com.epicgames.ue4.GameActivity.", pl)) {
-            for (const char *p = force; *p; ) {
-                const char *eq = strchr(p, '='), *end = strchr(p, ';'); if (!end) end = p + strlen(p);
-                if (eq && eq < end && (size_t)(eq - p) == strlen(key + pl) && !strncmp(p, key + pl, eq - p)) { snprintf(buf, sizeof(buf), "%.*s", (int)(end - eq - 1), eq + 1); return buf; }
-                p = *end ? end + 1 : end;
-            }
+    if (force && sub) {
+        static char buf[160];
+        for (const char *p = force; *p; ) {
+            const char *eq = strchr(p, '='), *end = strchr(p, ';'); if (!end) end = p + strlen(p);
+            if (eq && eq < end && (size_t)(eq - p) == strlen(sub) && !strncmp(p, sub, eq - p)) { snprintf(buf, sizeof(buf), "%.*s", (int)(end - eq - 1), eq + 1); return buf; }
+            p = *end ? end + 1 : end;
         }
     }
     const char *m = tl_hle_manifest_meta(key);
     if (m) return m;
-    for (size_t i = 0; i < sizeof(k_meta) / sizeof(k_meta[0]); i++) if (!strcmp(key, k_meta[i].key)) return k_meta[i].value;
+    if (sub) {
+        for (size_t i = 0; i < sizeof(k_meta) / sizeof(k_meta[0]); i++) if (!strcmp(sub, k_meta[i].key + 31)) return k_meta[i].value;
+    }
     return NULL;
 }
 #define meta tl_ue4_meta
@@ -118,6 +122,7 @@ static void GA_forceQuit(tl_jcall *c)
     }
     /* The fatal error's text: UE copies it into GErrorHist (TCHAR = UTF-16 on Android) before asking to quit. */
     tl_lib *ue = tl_ld_find_lib("libUE4.so");
+    if (!ue) ue = tl_ld_find_lib("libUnreal.so");
     const unsigned short *hist = ue ? (const unsigned short *)tl_ld_sym(ue, "GErrorHist") : NULL;
     if (hist) {
         char buf[1024]; int n = 0;
@@ -136,10 +141,18 @@ static void GA_forceQuit(tl_jcall *c)
 static void GA_initHMDs(tl_jcall *c)
 {
     (void)c;
-    tl_lib *lib = tl_ld_find_lib("libUE4.so");
-    void (*fn)(void *, void *) = lib ? (void (*)(void *, void *))tl_ld_sym(lib, "Java_com_epicgames_ue4_GameActivity_nativeInitHMDs") : NULL;
+    void (*fn)(void *, void *) = (void (*)(void *, void *))tl_jni_native(CLS_UE5, "nativeInitHMDs", "()V");
+    if (!fn) fn = (void (*)(void *, void *))tl_jni_native(CLS, "nativeInitHMDs", "()V");
+    if (!fn) {
+        tl_lib *lib = tl_ld_find_lib("libUE4.so");
+        if (lib) fn = (void (*)(void *, void *))tl_ld_sym(lib, "Java_com_epicgames_ue4_GameActivity_nativeInitHMDs");
+    }
+    if (!fn) {
+        tl_lib *lib = tl_ld_find_lib("libUnreal.so");
+        if (lib) fn = (void (*)(void *, void *))tl_ld_sym(lib, "Java_com_epicgames_unreal_GameActivity_nativeInitHMDs");
+    }
     if (fn) fn(tl_jni_env(), U.activity);
-    else tl_log_line("ue4: nativeInitHMDs is not provided by libUE4");
+    else tl_log_line("ue4: nativeInitHMDs is not provided by libUE4/libUnreal");
 }
 
 /* com.epicgames.mobile.eossdk.EOSSDK: the statics Epic Online Services' native library calls while it starts */
@@ -255,13 +268,28 @@ void tl_ue4_hle_install(const char *pkg, const char *apk, const char *data, cons
     snprintf(U.ext, sizeof(U.ext), "%s", ext_files);
     tl_jni_declare("android/app/NativeActivity", "android/app/Activity");
     tl_jni_declare(CLS, "android/app/NativeActivity");
+    tl_jni_declare(CLS_UE5, "android/app/NativeActivity");
     tl_jni_declare("com/epicgames/ue4/GameApplication", "android/app/Application");
+    tl_jni_declare("com/epicgames/unreal/GameApplication", "android/app/Application");
     tl_jni_declare("java/lang/Boolean", "java/lang/Object");
     tl_jni_register_hle(k_hle);
+    /* Mirror all GameActivity HLE methods onto com/epicgames/unreal/GameActivity for UE5. */
+    static tl_jhle k_hle_ue5[sizeof(k_hle) / sizeof(k_hle[0])];
+    size_t n5 = 0;
+    for (size_t i = 0; k_hle[i].cls; i++) {
+        if (strcmp(k_hle[i].cls, CLS) != 0) continue;
+        k_hle_ue5[n5] = k_hle[i];
+        k_hle_ue5[n5].cls = CLS_UE5;
+        if (!strcmp(k_hle[i].name, "Get")) k_hle_ue5[n5].sig = "()Lcom/epicgames/unreal/GameActivity;";
+        n5++;
+    }
+    k_hle_ue5[n5] = (tl_jhle){ NULL, NULL, NULL, NULL };
+    tl_jni_register_hle(k_hle_ue5);
     /* GameActivity.onCreate sets ANDROID_BUILD_VERSION (Build.VERSION.SDK_INT) and FAndroidMisc::GetAndroidBuildVersion reads it: at 0 the
      * engine takes the device for one older than Android 4 and makes no video player at all (AndroidMedia wants above 13). */
     jvalue sdk; sdk.j = 0; sdk.i = 34;
     tl_jni_set_static(CLS, "ANDROID_BUILD_VERSION", "I", sdk);
+    tl_jni_set_static(CLS_UE5, "ANDROID_BUILD_VERSION", "I", sdk);
     /* Its movies: MediaPlayer14 over AVFoundation. The frames reach the engine as plain textures; with GL_OES_EGL_image_external the
      * engine would want an external texture fed by a SurfaceTexture instead, which nothing here feeds, so it is not shown that extension. */
     void tl_ue4_media_install(void);
