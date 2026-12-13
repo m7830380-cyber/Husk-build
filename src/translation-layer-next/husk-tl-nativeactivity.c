@@ -358,11 +358,14 @@ bool tl_na_start(const tl_ga_config *cfg)
     tl_ue4_set_activity(N.activity);
 
     /* GameActivity's static initialiser, and NativeActivity's loading of the library its manifest names. */
-    const char *const libs[] = { "c++_shared", "EOSSDK", N.ue5 ? "Unreal" : "UE4", NULL };
+    const char *const engine = N.ue5 ? "Unreal" : "UE4";
+    const char *const libs[] = { "c++_shared", "EOSSDK", engine, NULL };
     for (int i = 0; libs[i]; i++) {
-        if (!strcmp(libs[i], "EOSSDK") && !tl_ld_has_lib("libEOSSDK.so")) continue;      /* Epic Online Services: only the games that use it ship it */
+        char soname[64];
+        snprintf(soname, sizeof(soname), "lib%s.so", libs[i]);
+        if (strcmp(libs[i], engine) != 0 && !tl_ld_has_lib(soname)) continue;     /* optional: static libc++ or no EOS */
         load_library(libs[i]);
-        if (tl_jni_pending()) { tl_log_line("ue4: loading lib%s.so failed", libs[i]); return false; }
+        if (tl_jni_pending()) { tl_log_line("ue4: loading %s failed", soname); return false; }
     }
     if (!engine_is_64bit(ue_lib_name())) return false;
     if (!N.vulkan) {
