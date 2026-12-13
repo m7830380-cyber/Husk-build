@@ -1921,14 +1921,39 @@ static void *phantom_reserve(size_t len)
 /* Fallback for huge MAP_NORESERVE anonymous reservations (e.g. UE4's 48 GiB virtual address space reserve)
  * that exceed iOS's per-process VA space: reserve a modest base slice high in VA space and map further
  * 1 MiB chunks on demand in tl_mm_phantom_fault() when the guest touches higher offsets. */
-static void *probe_fixed_va(uintptr_t lo, uintptr_t hi, size_t len, int mprot)
+static bool va_range_free(uintptr_t start, size_t len, uintptr_t *next_try)
 {
-    for (uintptr_t a = lo; a <= hi; a += 0x04000000ull) {
+    vm_address_t addr = (vm_address_t)start;
+    vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj = MACH_PORT_NULL;
+    kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size,
+                                    VM_REGION_BASIC_INFO_64,
+                                    (vm_region_info_t)&info, &count, &obj);
+    if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), obj);
+    if (kr != KERN_SUCCESS || (uintptr_t)addr >= start + len) return true;
+    uintptr_t next = ((uintptr_t)addr + (uintptr_t)size + 0x03ffffffull) & ~0x03ffffffull;
+    *next_try = (next > start) ? next : (start + 0x04000000ull);
+    return false;
+}
+
+static void *probe_fixed_va(uintptr_t lo, uintptr_t hi, size_t probe_len, size_t full_len, int mprot)
+{
+    for (uintptr_t a = lo; a <= hi; ) {
+        if (full_len > probe_len) {
+            uintptr_t next = a + 0x04000000ull;
+            if (!va_range_free(a, full_len, &next)) {
+                a = next;
+                continue;
+            }
+        }
         vm_address_t va = (vm_address_t)a;
-        if (vm_allocate(mach_task_self(), &va, len, VM_FLAGS_FIXED) == KERN_SUCCESS) {
-            if (mprot != (PROT_READ | PROT_WRITE)) mprotect((void *)va, len, mprot);
+        if (vm_allocate(mach_task_self(), &va, probe_len, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+            if (mprot != (PROT_READ | PROT_WRITE)) mprotect((void *)va, probe_len, mprot);
             return (void *)va;
         }
+        a += 0x04000000ull;
     }
     return MAP_FAILED;
 }
@@ -1944,13 +1969,13 @@ static void *noreserve_reserve(size_t len, int prot, size_t *out_real)
     if (ideal_max >= 0x310000000ull) {
         for (size_t try_len = (size_t)64 << 20; try_len >= ((size_t)1 << 20) && p == MAP_FAILED; try_len >>= 1) {
             if (try_len > len) continue;
-            p = probe_fixed_va(0x310000000ull, ideal_max, try_len, mprot);
+            p = probe_fixed_va(0x310000000ull, ideal_max, try_len, len, mprot);
             if (p != MAP_FAILED) real_len = try_len;
         }
     }
     for (size_t try_len = (size_t)64 << 20; try_len >= ((size_t)16 << 20) && p == MAP_FAILED; try_len >>= 1) {
         if (try_len > len) continue;
-        p = probe_fixed_va(0x320000000ull, 0x700000000ull, try_len, mprot);
+        p = probe_fixed_va(0x320000000ull, 0x700000000ull, try_len, 0, mprot);
         if (p != MAP_FAILED) {
             real_len = try_len;
         } else {

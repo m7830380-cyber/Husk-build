@@ -409,6 +409,8 @@ static void *launch_thread(void *arg)
         tl_audio_install();
         ok = tl_gta_start(&cfg) && tl_gta_run();
     } else if (A.engine == ENGINE_UE4) {
+        void husk_release_unused_compressed_heap(void);
+        husk_release_unused_compressed_heap();
         tl_ga_config cfg = {
             .apk_path = A.apk, .data_dir = A.data, .package_name = A.package, .width = A.width, .height = A.height,
             .metal_layer = A.layer, .angle_egl = A.angle, .angle_gles = NULL, .frame_dir = NULL, .frame_every = 0,
