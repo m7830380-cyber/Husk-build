@@ -99,7 +99,7 @@ zink_husk_pipeline_async(struct zink_context *ctx, struct zink_gfx_pipeline_cach
    struct timespec t;
    clock_gettime(CLOCK_MONOTONIC, &t);
    int64_t now = (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec, last = *husk_swap_clock;
-   if (!last || now - last > 500000000LL)
+   if (!last || now - last > 5000000000LL)
       return false;
    struct husk_async_job *j = calloc(1, sizeof(*j));
    if (!j)
