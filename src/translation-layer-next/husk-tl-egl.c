@@ -1235,10 +1235,24 @@ static const unsigned char *w_glGetString(unsigned name)
     const unsigned char *s = r_glGetString ? r_glGetString(name) : NULL;
     if (g_es31_shim && s && (name == 0x1F02 || name == 0x8B8C)) s = (const unsigned char *)es31_fix((const char *)s, name == 0x8B8C);
     else if (zink_es32_active() && s && (name == 0x1F02 || name == 0x8B8C)) s = (const unsigned char *)zink_es32_fix((const char *)s, name == 0x8B8C);
+    /* UE5 / Unity match GL_VENDOR + GL_RENDERER against mobile GPU tables; "Mesa" / "zink Vulkan ... (MOLTENVK)"
+       misses every rule and falls back to Android_Default (low resolution, aggressive view-distance culling).
+       Match the Pixel 8 (shiba/gs301) identity from husk-tl-bionic.c. TL_ZINK_SPOOF_GPU=0 keeps the raw strings. */
+    const unsigned char *raw_s = s;
+    if (g_zink && s && (name == 0x1F00 || name == 0x1F01)) {
+        const char *sp = getenv("TL_ZINK_SPOOF_GPU");
+        if (!(sp && *sp == '0'))
+            s = (const unsigned char *)(name == 0x1F00 ? "ARM" : "Mali-G715");
+    }
     if (s && (name == 0x1F02 || name == 0x8B8C || name == 0x1F01 || name == 0x1F00)) {
         static atomic_int said[4];
         int k = name == 0x1F02 ? 0 : name == 0x8B8C ? 1 : name == 0x1F01 ? 2 : 3;
-        if (!atomic_exchange(&said[k], 1)) tl_log_line("gl: %s = %.200s", k == 0 ? "GL_VERSION" : k == 1 ? "GL_SHADING_LANGUAGE_VERSION" : k == 2 ? "GL_RENDERER" : "GL_VENDOR", (const char *)s);
+        if (!atomic_exchange(&said[k], 1)) {
+            if (raw_s && raw_s != s)
+                tl_log_line("gl: %s = %.200s (spoofed from: %.200s; TL_ZINK_SPOOF_GPU=0: raw)", k == 2 ? "GL_RENDERER" : "GL_VENDOR", (const char *)s, (const char *)raw_s);
+            else
+                tl_log_line("gl: %s = %.200s", k == 0 ? "GL_VERSION" : k == 1 ? "GL_SHADING_LANGUAGE_VERSION" : k == 2 ? "GL_RENDERER" : "GL_VENDOR", (const char *)s);
+        }
     }
     if (name != 0x1F03 /* GL_EXTENSIONS */ || !s) return s;
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
