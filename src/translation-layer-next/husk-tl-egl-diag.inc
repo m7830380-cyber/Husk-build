@@ -1107,9 +1107,11 @@ static void cap_post(unsigned mode, int count)
         diag_report_prog((unsigned)prog, mode, count, true);
         diag_write_prog_src((unsigned)prog);
     }
-    if (changed >= 120 && dark * 10 >= changed * 6 && prog > 0 && prog < DIAG_PROGS && !g_diag_dark_done[prog] && C.reports < 24) {
+    bool dim_cover = changed >= (C.w * C.h) / 2 && (s[0] + s[1] + s[2]) < (C.flt ? 0.05 : 0.15) * 3.0 * changed;
+    if (changed >= 120 && (dark * 10 >= changed * 6 || dim_cover) && prog > 0 && prog < DIAG_PROGS && !g_diag_dark_done[prog] && C.reports < 24) {
         g_diag_dark_done[prog] = 1; C.reports++;
-        tl_log_line("gldiag: cap%d #%d: program %d drew %d px, %d%% of them dark; its state:", C.k, idx, prog, changed, dark * 100 / changed);
+        tl_log_line("gldiag: cap%d #%d: program %d drew %d px, %d%% of them dark (avg %.3f %.3f %.3f); its state:",
+                    C.k, idx, prog, changed, dark * 100 / changed, s[0] / changed, s[1] / changed, s[2] / changed);
         diag_report_prog((unsigned)prog, mode, count, true);
         diag_write_prog_src((unsigned)prog);
     }
@@ -1428,6 +1430,7 @@ static void err_check(const char *where)
     tl_log_line("gldiag: GL error %#x %s at %s (or a call before it since the last check): program %d, fbo %d%s%s", e, name, where, prog, fb,
                 st ? ", framebuffer status " : "", st == 0x8CD6 ? "INCOMPLETE_ATTACHMENT" : st == 0x8CD7 ? "MISSING_ATTACHMENT" : st == 0x8CD9 ? "INCOMPLETE_DIMENSIONS" :
                 st == 0x8CDD ? "UNSUPPORTED" : st == 0x8D56 ? "INCOMPLETE_MULTISAMPLE" : st == 0x8CD5 ? "complete" : st ? "other" : "");
+    { static int err_rep; if (e == 0x502 && prog > 0 && prog < DIAG_PROGS && err_rep++ < 4) diag_report_prog((unsigned)prog, 0, 0, false); }
 }
 static unsigned w_glGetError(void)
 {
