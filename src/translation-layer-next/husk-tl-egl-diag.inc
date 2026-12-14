@@ -1076,6 +1076,7 @@ static void cap_pre(void)
     C.tracked = C.ndraw < CAP_DRAWS;
 }
 
+static void cube_src(unsigned prog);
 static void cap_post(unsigned mode, int count)
 {
     if (!C.tracked) return;
@@ -1087,6 +1088,15 @@ static void cap_post(unsigned mode, int count)
     double s[3] = {0}; int dark = 0;
     int changed = cap_diff((uint16_t)(idx + 1), s, &dark);
     C.d[idx].prog = (unsigned)prog; C.d[idx].mode = mode; C.d[idx].count = count; C.d[idx].changed = changed;
+    if (!changed) {
+        static int zrep = 0;
+        if (C.k == 3 && zrep < 4 && diag_load() && DG.is_enabled) {
+            zrep++;
+            int df = 0, dm = 0;
+            a_glGetIntegerv(0x0B74, &df); a_glGetIntegerv(0x0B72, &dm);
+            tl_log_line("gldiag: cap%d #%d prog %d count %d: 0 px (depth test %d func %#x write %d)", C.k, idx, prog, count, DG.is_enabled(0x0B71), df, dm);
+        }
+    }
     if (changed && C.lines < 400) {
         C.lines++;
         tl_log_line("gldiag: cap%d #%d prog %d count %d: %d px, avg (%.3f %.3f %.3f), dark %d%%%s", C.k, idx, prog, count, changed,
@@ -1108,12 +1118,14 @@ static void cap_post(unsigned mode, int count)
         diag_write_prog_src((unsigned)prog);
     }
     bool dim_cover = changed >= (C.w * C.h) / 2 && (s[0] + s[1] + s[2]) < (C.flt ? 0.05 : 0.15) * 3.0 * changed;
-    if (changed >= 120 && (dark * 10 >= changed * 6 || dim_cover) && prog > 0 && prog < DIAG_PROGS && !g_diag_dark_done[prog] && C.reports < 24) {
+    bool big_cover = changed >= (C.w * C.h) / 4;
+    if (changed >= 120 && (dark * 10 >= changed * 6 || dim_cover || big_cover) && prog > 0 && prog < DIAG_PROGS && !g_diag_dark_done[prog] && C.reports < 24) {
         g_diag_dark_done[prog] = 1; C.reports++;
         tl_log_line("gldiag: cap%d #%d: program %d drew %d px, %d%% of them dark (avg %.3f %.3f %.3f); its state:",
                     C.k, idx, prog, changed, dark * 100 / changed, s[0] / changed, s[1] / changed, s[2] / changed);
         diag_report_prog((unsigned)prog, mode, count, true);
         diag_write_prog_src((unsigned)prog);
+        cube_src((unsigned)prog);
     }
 }
 
