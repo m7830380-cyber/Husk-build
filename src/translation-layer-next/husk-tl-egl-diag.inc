@@ -1499,7 +1499,7 @@ static void diag_swap(unsigned long n)
     if (!cap_here()) err_check("the end of a frame");
     unsigned long drew = t_diag_draws; t_diag_draws = 0;
     unsigned long drew_all = atomic_exchange(&g_diag_draws_all, 0);
-    if (n == 100 || n == 600 || n == 1500) tl_log_line("gldiag: swap #%lu: %lu draws by the swapping thread, %lu by all threads, in the last frame", n, drew, drew_all);
+    if (n == 100 || n == 600 || n == 1500 || n == 2400 || n == 3600) tl_log_line("gldiag: swap #%lu: %lu draws by the swapping thread, %lu by all threads, in the last frame", n, drew, drew_all);
 #if defined(__aarch64__)
     if (n == 300) {   /* FPCR.FZ (bit 24) flushes subnormals on the CPU; Android starts threads with it off */
         unsigned long fpcr; __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
@@ -1510,8 +1510,8 @@ static void diag_swap(unsigned long n)
         cap_finish();
         if (C.next >= CAP_N) { diag_summary(n); atomic_store(&g_diag_done, true); tl_log_line("gldiag: done"); return; }
     }
-    /* the next capture: the first frame, from the listed swap on, of a thread that drew a scene's worth in its last one */
-    if (!C.active && C.next < CAP_N && n + 1 >= k_cap_frames[C.next] && drew >= 8) {
+    /* the next capture: the first frame, from the listed swap on, of a thread that drew at least twice in its last one */
+    if (!C.active && C.next < CAP_N && n + 1 >= k_cap_frames[C.next] && drew >= 2) {
         C.k = (int)++C.next; C.thr = pthread_self(); C.chosen = C.dirty = C.tracked = C.failed = C.ms = false;
         C.tmp_fb = 0; C.ndraw = C.lines = 0; C.active = true;
         tl_log_line("gldiag: cap%d: capturing the next frame of a thread that drew %lu times in its last one", C.k, drew);

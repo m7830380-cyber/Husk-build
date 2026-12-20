@@ -906,10 +906,22 @@ static int b_ASensor_getMinDelay(void *s) { (void)s; return 0; }
 
 #define MEDIA_ERR (-10000)
 static void *b_media_null(void) { tl_note_once("libmediandk: media decoding is not provided (returning NULL)"); return NULL; }
+static void *b_AMediaCodec_createDecoderByType(const char *mime) {
+    static int n;
+    if (n++ < 8) tl_log_line("libmediandk: AMediaCodec_createDecoderByType(%s) -> NULL (not provided)", mime ? mime : "(null)");
+    return NULL;
+}
+static void *b_AMediaExtractor_new(void) {
+    static int n;
+    if (n++ < 8) tl_log_line("libmediandk: AMediaExtractor_new() -> NULL (not provided)");
+    return NULL;
+}
 static int b_media_err(void) { return MEDIA_ERR; }
 static int b_media_zero(void) { return 0; }
+static int b_media_neg1(void) { return -1; }
 /* a media format to fill in (players and encoders build one before configuring a codec, which then fails as no codec is here) */
 static void *b_AMediaFormat_new(void) { return calloc(1, 64); }
+static int b_AMediaFormat_delete(void *f) { free(f); return 0; }
 static void b_media_noop(void) {}
 
 #define KEY(sym, text) static const char *g_##sym = text;
@@ -1172,17 +1184,21 @@ const tl_bionic_entry tl_tab_ndk[] = {
     TL_WRAP("ASensor_getName", b_ASensor_getName), TL_WRAP("ASensor_getVendor", b_ASensor_getVendor), TL_WRAP("ASensor_getType", b_ASensor_getType),
     TL_WRAP("ASensor_getResolution", b_ASensor_getResolution), TL_WRAP("ASensor_getMinDelay", b_ASensor_getMinDelay),
     /* media */
-    MEDIA_NULL("AMediaCodec_createDecoderByType"), MEDIA_NULL("AMediaExtractor_new"), MEDIA_NULL("AMediaCodec_getOutputFormat"),
+    TL_WRAP("AMediaCodec_createDecoderByType", b_AMediaCodec_createDecoderByType),
+    TL_WRAP("AMediaExtractor_new", b_AMediaExtractor_new),
+    MEDIA_NULL("AMediaCodec_getOutputFormat"),
     MEDIA_NULL("AMediaExtractor_getTrackFormat"), MEDIA_NULL("AMediaCodec_getInputBuffer"), MEDIA_NULL("AMediaCodec_getOutputBuffer"),
     MEDIA_ERRF("AMediaCodec_configure"), MEDIA_ERRF("AMediaCodec_start"), MEDIA_ERRF("AMediaCodec_stop"), MEDIA_ERRF("AMediaCodec_flush"),
     MEDIA_ERRF("AMediaCodec_delete"), MEDIA_ERRF("AMediaCodec_dequeueInputBuffer"), MEDIA_ERRF("AMediaCodec_dequeueOutputBuffer"),
     MEDIA_ERRF("AMediaCodec_queueInputBuffer"), MEDIA_ERRF("AMediaCodec_releaseOutputBuffer"),
     MEDIA_ERRF("AMediaExtractor_setDataSource"), MEDIA_ERRF("AMediaExtractor_setDataSourceFd"), MEDIA_ERRF("AMediaExtractor_selectTrack"),
-    MEDIA_ERRF("AMediaExtractor_seekTo"), MEDIA_ERRF("AMediaExtractor_delete"), MEDIA_ERRF("AMediaExtractor_advance"),
-    MEDIA_ERRF("AMediaExtractor_readSampleData"), MEDIA_ERRF("AMediaExtractor_getSampleTime"), MEDIA_ERRF("AMediaExtractor_getSampleTrackIndex"),
-    TL_WRAP("AMediaExtractor_getTrackCount", b_media_zero), MEDIA_ERRF("AMediaFormat_delete"), MEDIA_ERRF("AMediaFormat_getFloat"),
-    MEDIA_ERRF("AMediaFormat_getInt32"), MEDIA_ERRF("AMediaFormat_getInt64"), MEDIA_ERRF("AMediaFormat_getString"),
-    MEDIA_ERRF("AMediaFormat_setInt32"), TL_WRAP("AMediaFormat_new", b_AMediaFormat_new), TL_WRAP("AMediaFormat_setInt64", b_media_noop),
+    MEDIA_ERRF("AMediaExtractor_seekTo"), MEDIA_ERRF("AMediaExtractor_delete"), TL_WRAP("AMediaExtractor_advance", b_media_zero),
+    TL_WRAP("AMediaExtractor_readSampleData", b_media_neg1), TL_WRAP("AMediaExtractor_getSampleTime", b_media_neg1),
+    TL_WRAP("AMediaExtractor_getSampleTrackIndex", b_media_neg1),
+    TL_WRAP("AMediaExtractor_getTrackCount", b_media_zero), TL_WRAP("AMediaFormat_delete", b_AMediaFormat_delete),
+    TL_WRAP("AMediaFormat_getFloat", b_media_zero), TL_WRAP("AMediaFormat_getInt32", b_media_zero),
+    TL_WRAP("AMediaFormat_getInt64", b_media_zero), TL_WRAP("AMediaFormat_getString", b_media_zero),
+    TL_WRAP("AMediaFormat_setInt32", b_media_noop), TL_WRAP("AMediaFormat_new", b_AMediaFormat_new), TL_WRAP("AMediaFormat_setInt64", b_media_noop),
     TL_WRAP("AMediaFormat_setFloat", b_media_noop), TL_WRAP("AMediaFormat_setDouble", b_media_noop), TL_WRAP("AMediaFormat_setString", b_media_noop),
     TL_WRAP("AMediaFormat_setBuffer", b_media_noop), TL_WRAP("AMediaFormat_setSize", b_media_noop),
     MEDIA_DATA(AMEDIAFORMAT_KEY_BIT_RATE), MEDIA_DATA(AMEDIAFORMAT_KEY_I_FRAME_INTERVAL), MEDIA_DATA(AMEDIAFORMAT_KEY_MAX_INPUT_SIZE),
