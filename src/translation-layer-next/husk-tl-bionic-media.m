@@ -279,6 +279,33 @@ const char *tl_AMediaFormat_toString(void *vf)
     return buf;
 }
 
+int tl_AMediaFormat_copy(void *dst, void *src)
+{
+    if (!dst || !src) return AMEDIA_ERROR_INVALID_PARAMETER;
+    fmt_copy(dst, src);
+    return AMEDIA_OK;
+}
+
+void tl_AMediaFormat_setRect(void *vf, const char *key, int32_t left, int32_t top, int32_t right, int32_t bottom)
+{
+    if (!vf || !key) return;
+    int32_t r[4] = { left, top, right, bottom };
+    tl_AMediaFormat_setBuffer(vf, key, r, sizeof(r));
+}
+
+bool tl_AMediaFormat_getRect(void *vf, const char *key, int32_t *left, int32_t *top, int32_t *right, int32_t *bottom)
+{
+    void *data = NULL;
+    size_t sz = 0;
+    if (!tl_AMediaFormat_getBuffer(vf, key, &data, &sz) || sz < 4 * sizeof(int32_t)) return false;
+    const int32_t *r = (const int32_t *)data;
+    if (left) *left = r[0];
+    if (top) *top = r[1];
+    if (right) *right = r[2];
+    if (bottom) *bottom = r[3];
+    return true;
+}
+
 /* ------------------------------------------------------------ helpers */
 
 static void append_annexb(NSMutableData *out, const uint8_t *nal, size_t len)
@@ -873,6 +900,171 @@ int tl_AMediaExtractor_seekTo(void *vex, int64_t seekPosUs, int mode)
     return AMEDIA_OK;
 }
 
+ssize_t tl_AMediaExtractor_getSampleSize(void *vex)
+{
+    if (!vex) return -1;
+    @autoreleasepool {
+        HuskMediaExtractor *ex = (__bridge HuskMediaExtractor *)vex;
+        pthread_mutex_lock(&ex->lock);
+        ext_ensure_reader(ex);
+        ssize_t n = (ex.cur_track >= 0 && ex.tracks[(NSUInteger)ex.cur_track].cur_data)
+            ? (ssize_t)ex.tracks[(NSUInteger)ex.cur_track].cur_data.length : -1;
+        pthread_mutex_unlock(&ex->lock);
+        return n;
+    }
+}
+
+int64_t tl_AMediaExtractor_getCachedDuration(void *vex, bool *isEndOfStream)
+{
+    if (isEndOfStream) *isEndOfStream = true;
+    (void)vex;
+    return -1;
+}
+
+void *tl_AMediaExtractor_getFileFormat(void *vex)
+{
+    if (!vex) return NULL;
+    HuskMediaExtractor *ex = (__bridge HuskMediaExtractor *)vex;
+    husk_media_format *out = tl_AMediaFormat_new();
+    pthread_mutex_lock(&ex->lock);
+    if (ex.asset) {
+        int64_t dur_us = CMTIME_IS_VALID(ex.asset.duration)
+            ? CMTimeConvertScale(ex.asset.duration, 1000000, kCMTimeRoundingMethod_Default).value
+            : 0;
+        if (dur_us > 0) tl_AMediaFormat_setInt64(out, "durationUs", dur_us);
+        tl_AMediaFormat_setString(out, "mime", "video/mp4");
+    }
+    pthread_mutex_unlock(&ex->lock);
+    return out;
+}
+
+void *tl_AMediaExtractor_getPsshInfo(void *vex)
+{
+    (void)vex;
+    return NULL;
+}
+
+int tl_AMediaExtractor_getSampleCryptoInfo(void *vex, void *info)
+{
+    (void)vex; (void)info;
+    return AMEDIA_ERROR_UNKNOWN;
+}
+
+/* ------------------------------------------------------------ AMediaDataSource */
+
+typedef ssize_t (*husk_mds_read_at_fn)(void *userdata, int64_t offset, void *buffer, size_t size);
+typedef ssize_t (*husk_mds_get_size_fn)(void *userdata);
+typedef void (*husk_mds_close_fn)(void *userdata);
+typedef ssize_t (*husk_mds_get_avail_fn)(void *userdata, int64_t offset);
+
+typedef struct husk_media_datasource {
+    void *userdata;
+    husk_mds_read_at_fn read_at;
+    husk_mds_get_size_fn get_size;
+    husk_mds_close_fn close_fn;
+    husk_mds_get_avail_fn get_avail;
+} husk_media_datasource;
+
+void *tl_AMediaDataSource_new(void)
+{
+    return calloc(1, sizeof(husk_media_datasource));
+}
+
+void tl_AMediaDataSource_delete(void *vds)
+{
+    husk_media_datasource *ds = vds;
+    if (!ds) return;
+    if (ds->close_fn) ds->close_fn(ds->userdata);
+    free(ds);
+}
+
+void tl_AMediaDataSource_setUserdata(void *vds, void *userdata)
+{
+    husk_media_datasource *ds = vds;
+    if (ds) ds->userdata = userdata;
+}
+
+void tl_AMediaDataSource_setReadAt(void *vds, husk_mds_read_at_fn read_at)
+{
+    husk_media_datasource *ds = vds;
+    if (ds) ds->read_at = read_at;
+}
+
+void tl_AMediaDataSource_setGetSize(void *vds, husk_mds_get_size_fn get_size)
+{
+    husk_media_datasource *ds = vds;
+    if (ds) ds->get_size = get_size;
+}
+
+void tl_AMediaDataSource_setClose(void *vds, husk_mds_close_fn close_fn)
+{
+    husk_media_datasource *ds = vds;
+    if (ds) ds->close_fn = close_fn;
+}
+
+void tl_AMediaDataSource_setGetAvailableSize(void *vds, husk_mds_get_avail_fn get_avail)
+{
+    husk_media_datasource *ds = vds;
+    if (ds) ds->get_avail = get_avail;
+}
+
+int tl_AMediaExtractor_setDataSourceCustom(void *vex, void *vds)
+{
+    husk_media_datasource *ds = vds;
+    if (!vex || !ds || !ds->read_at) return AMEDIA_ERROR_INVALID_PARAMETER;
+    @autoreleasepool {
+        HuskMediaExtractor *ex = (__bridge HuskMediaExtractor *)vex;
+        pthread_mutex_lock(&ex->lock);
+        ext_clear_all(ex);
+
+        ssize_t total = ds->get_size ? ds->get_size(ds->userdata) : -1;
+        tl_log_line("libmediandk: AMediaExtractor_setDataSourceCustom(ds=%p, size=%zd)", vds, total);
+
+        static uint64_t seq;
+        NSString *dir = tl_data_dir() ? [NSString stringWithUTF8String:tl_data_dir()] : NSTemporaryDirectory();
+        NSString *tmp = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"husk-ndk-custom-%d-%llu.mp4",
+                         getpid(), (unsigned long long)__sync_add_and_fetch(&seq, 1)]];
+        int out_fd = open(tmp.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (out_fd < 0) {
+            tl_log_line("libmediandk: setDataSourceCustom failed to create temp file: %s", strerror(errno));
+            pthread_mutex_unlock(&ex->lock);
+            return AMEDIA_ERROR_UNKNOWN;
+        }
+
+        uint8_t buf[65536];
+        int64_t off = 0;
+        bool ok = true;
+        for (;;) {
+            size_t want = sizeof(buf);
+            if (total > 0) {
+                int64_t rem = (int64_t)total - off;
+                if (rem <= 0) break;
+                if (rem < (int64_t)want) want = (size_t)rem;
+            }
+            ssize_t got = ds->read_at(ds->userdata, off, buf, want);
+            if (got <= 0) {
+                if (got < 0 && off == 0) ok = false;
+                break;
+            }
+            ssize_t wr = write(out_fd, buf, (size_t)got);
+            if (wr != got) { ok = false; break; }
+            off += got;
+        }
+        close(out_fd);
+        if (!ok || off <= 0) {
+            unlink(tmp.UTF8String);
+            tl_log_line("libmediandk: setDataSourceCustom failed after %lld bytes", (long long)off);
+            pthread_mutex_unlock(&ex->lock);
+            return AMEDIA_ERROR_MALFORMED;
+        }
+        ex.temp_path = tmp;
+        NSURL *url = [NSURL fileURLWithPath:tmp];
+        int r = ext_load_url(ex, url);
+        pthread_mutex_unlock(&ex->lock);
+        return r;
+    }
+}
+
 /* ------------------------------------------------------------ AMediaCodec */
 
 enum { CODEC_AVC = 1, CODEC_HEVC, CODEC_AAC, CODEC_MP3 };
@@ -1460,5 +1652,88 @@ int tl_AMediaCodec_releaseOutputBuffer(void *vc, size_t idx, bool render)
     c->out[idx].ready = false;
     if (c->kind == CODEC_AVC || c->kind == CODEC_HEVC) drain_sorted(c, c->eos_sent ? 0 : VT_REORDER);
     pthread_mutex_unlock(&c->lock);
+    return AMEDIA_OK;
+}
+
+int tl_AMediaCodec_releaseOutputBufferAtTime(void *vc, size_t idx, int64_t timestampNs)
+{
+    (void)timestampNs;
+    return tl_AMediaCodec_releaseOutputBuffer(vc, idx, true);
+}
+
+void *tl_AMediaCodec_createCodecByName(const char *name)
+{
+    if (!name) return NULL;
+    tl_log_line("libmediandk: AMediaCodec_createCodecByName(%s)", name);
+    if (strcasestr(name, "hevc") || strcasestr(name, "h265"))
+        return tl_AMediaCodec_createDecoderByType("video/hevc");
+    if (strcasestr(name, "avc") || strcasestr(name, "h264"))
+        return tl_AMediaCodec_createDecoderByType("video/avc");
+    if (strcasestr(name, "aac"))
+        return tl_AMediaCodec_createDecoderByType("audio/mp4a-latm");
+    if (strcasestr(name, "mp3"))
+        return tl_AMediaCodec_createDecoderByType("audio/mpeg");
+    return NULL;
+}
+
+void *tl_AMediaCodec_getInputFormat(void *vc)
+{
+    husk_media_codec *c = vc;
+    if (!c) return NULL;
+    husk_media_format *out = tl_AMediaFormat_new();
+    tl_AMediaFormat_setString(out, "mime", c->mime);
+    if (c->width > 0) tl_AMediaFormat_setInt32(out, "width", c->width);
+    if (c->height > 0) tl_AMediaFormat_setInt32(out, "height", c->height);
+    if (c->rate > 0) tl_AMediaFormat_setInt32(out, "sample-rate", c->rate);
+    if (c->channels > 0) tl_AMediaFormat_setInt32(out, "channel-count", c->channels);
+    return out;
+}
+
+void *tl_AMediaCodec_getBufferFormat(void *vc, size_t idx)
+{
+    (void)idx;
+    return tl_AMediaCodec_getOutputFormat(vc);
+}
+
+int tl_AMediaCodec_getName(void *vc, char **out_name)
+{
+    husk_media_codec *c = vc;
+    if (!c || !out_name) return AMEDIA_ERROR_INVALID_PARAMETER;
+    const char *n = "OMX.Husk.decoder";
+    if (c->kind == CODEC_AVC) n = "OMX.Husk.video.decoder.avc";
+    else if (c->kind == CODEC_HEVC) n = "OMX.Husk.video.decoder.hevc";
+    else if (c->kind == CODEC_AAC) n = "OMX.Husk.audio.decoder.aac";
+    else if (c->kind == CODEC_MP3) n = "OMX.Husk.audio.decoder.mp3";
+    *out_name = strdup(n);
+    return AMEDIA_OK;
+}
+
+void tl_AMediaCodec_releaseName(void *vc, char *name)
+{
+    (void)vc;
+    free(name);
+}
+
+int tl_AMediaCodec_setOutputSurface(void *vc, void *surface)
+{
+    (void)vc; (void)surface;
+    return AMEDIA_OK;
+}
+
+int tl_AMediaCodec_setParameters(void *vc, const void *params)
+{
+    (void)vc; (void)params;
+    return AMEDIA_OK;
+}
+
+int tl_AMediaCodec_signalEndOfInputStream(void *vc)
+{
+    (void)vc;
+    return AMEDIA_OK;
+}
+
+int tl_AMediaCodec_setAsyncNotifyCallback(void *vc, void *callback, void *userdata)
+{
+    (void)vc; (void)callback; (void)userdata;
     return AMEDIA_OK;
 }

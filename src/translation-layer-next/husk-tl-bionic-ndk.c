@@ -922,23 +922,41 @@ extern bool tl_AMediaFormat_getSize(void *vf, const char *key, size_t *out);
 extern bool tl_AMediaFormat_getString(void *vf, const char *key, const char **out);
 extern bool tl_AMediaFormat_getBuffer(void *vf, const char *key, void **data, size_t *size);
 extern const char *tl_AMediaFormat_toString(void *vf);
+extern int tl_AMediaFormat_copy(void *dst, void *src);
+extern void tl_AMediaFormat_setRect(void *vf, const char *key, int32_t left, int32_t top, int32_t right, int32_t bottom);
+extern bool tl_AMediaFormat_getRect(void *vf, const char *key, int32_t *left, int32_t *top, int32_t *right, int32_t *bottom);
+
+extern void *tl_AMediaDataSource_new(void);
+extern void tl_AMediaDataSource_delete(void *vds);
+extern void tl_AMediaDataSource_setUserdata(void *vds, void *userdata);
+extern void tl_AMediaDataSource_setReadAt(void *vds, void *read_at);
+extern void tl_AMediaDataSource_setGetSize(void *vds, void *get_size);
+extern void tl_AMediaDataSource_setClose(void *vds, void *close_fn);
+extern void tl_AMediaDataSource_setGetAvailableSize(void *vds, void *get_avail);
 
 extern void *tl_AMediaExtractor_new(void);
 extern int tl_AMediaExtractor_delete(void *vex);
 extern int tl_AMediaExtractor_setDataSource(void *vex, const char *location);
 extern int tl_AMediaExtractor_setDataSourceFd(void *vex, int fd, int64_t offset, int64_t length);
+extern int tl_AMediaExtractor_setDataSourceCustom(void *vex, void *vds);
 extern size_t tl_AMediaExtractor_getTrackCount(void *vex);
 extern void *tl_AMediaExtractor_getTrackFormat(void *vex, size_t idx);
 extern int tl_AMediaExtractor_selectTrack(void *vex, size_t idx);
 extern int tl_AMediaExtractor_unselectTrack(void *vex, size_t idx);
 extern ssize_t tl_AMediaExtractor_readSampleData(void *vex, uint8_t *buffer, size_t capacity);
+extern ssize_t tl_AMediaExtractor_getSampleSize(void *vex);
 extern int64_t tl_AMediaExtractor_getSampleTime(void *vex);
 extern int tl_AMediaExtractor_getSampleTrackIndex(void *vex);
 extern uint32_t tl_AMediaExtractor_getSampleFlags(void *vex);
 extern bool tl_AMediaExtractor_advance(void *vex);
 extern int tl_AMediaExtractor_seekTo(void *vex, int64_t seekPosUs, int mode);
+extern int64_t tl_AMediaExtractor_getCachedDuration(void *vex, bool *isEndOfStream);
+extern void *tl_AMediaExtractor_getFileFormat(void *vex);
+extern void *tl_AMediaExtractor_getPsshInfo(void *vex);
+extern int tl_AMediaExtractor_getSampleCryptoInfo(void *vex, void *info);
 
 extern void *tl_AMediaCodec_createDecoderByType(const char *mime);
+extern void *tl_AMediaCodec_createCodecByName(const char *name);
 extern int tl_AMediaCodec_delete(void *vc);
 extern int tl_AMediaCodec_configure(void *vc, void *vfmt, void *surface, void *crypto, uint32_t flags);
 extern int tl_AMediaCodec_start(void *vc);
@@ -950,7 +968,16 @@ extern int tl_AMediaCodec_queueInputBuffer(void *vc, size_t idx, size_t offset, 
 extern ssize_t tl_AMediaCodec_dequeueOutputBuffer(void *vc, void *vinfo, int64_t timeoutUs);
 extern uint8_t *tl_AMediaCodec_getOutputBuffer(void *vc, size_t idx, size_t *out_size);
 extern void *tl_AMediaCodec_getOutputFormat(void *vc);
+extern void *tl_AMediaCodec_getInputFormat(void *vc);
+extern void *tl_AMediaCodec_getBufferFormat(void *vc, size_t idx);
+extern int tl_AMediaCodec_getName(void *vc, char **out_name);
+extern void tl_AMediaCodec_releaseName(void *vc, char *name);
 extern int tl_AMediaCodec_releaseOutputBuffer(void *vc, size_t idx, bool render);
+extern int tl_AMediaCodec_releaseOutputBufferAtTime(void *vc, size_t idx, int64_t timestampNs);
+extern int tl_AMediaCodec_setOutputSurface(void *vc, void *surface);
+extern int tl_AMediaCodec_setParameters(void *vc, const void *params);
+extern int tl_AMediaCodec_signalEndOfInputStream(void *vc);
+extern int tl_AMediaCodec_setAsyncNotifyCallback(void *vc, void *callback, void *userdata);
 
 #define KEY(sym, text) static const char *g_##sym = text;
 KEY(AMEDIAFORMAT_KEY_CHANNEL_COUNT, "channel-count") KEY(AMEDIAFORMAT_KEY_COLOR_FORMAT, "color-format")
@@ -1213,7 +1240,12 @@ const tl_bionic_entry tl_tab_ndk[] = {
     TL_WRAP("ASensor_getResolution", b_ASensor_getResolution), TL_WRAP("ASensor_getMinDelay", b_ASensor_getMinDelay),
     /* media */
     TL_WRAP("AMediaCodec_createDecoderByType", tl_AMediaCodec_createDecoderByType),
+    TL_WRAP("AMediaCodec_createCodecByName", tl_AMediaCodec_createCodecByName),
     TL_WRAP("AMediaCodec_getOutputFormat", tl_AMediaCodec_getOutputFormat),
+    TL_WRAP("AMediaCodec_getInputFormat", tl_AMediaCodec_getInputFormat),
+    TL_WRAP("AMediaCodec_getBufferFormat", tl_AMediaCodec_getBufferFormat),
+    TL_WRAP("AMediaCodec_getName", tl_AMediaCodec_getName),
+    TL_WRAP("AMediaCodec_releaseName", tl_AMediaCodec_releaseName),
     TL_WRAP("AMediaCodec_getInputBuffer", tl_AMediaCodec_getInputBuffer),
     TL_WRAP("AMediaCodec_getOutputBuffer", tl_AMediaCodec_getOutputBuffer),
     TL_WRAP("AMediaCodec_configure", tl_AMediaCodec_configure),
@@ -1225,23 +1257,44 @@ const tl_bionic_entry tl_tab_ndk[] = {
     TL_WRAP("AMediaCodec_dequeueOutputBuffer", tl_AMediaCodec_dequeueOutputBuffer),
     TL_WRAP("AMediaCodec_queueInputBuffer", tl_AMediaCodec_queueInputBuffer),
     TL_WRAP("AMediaCodec_releaseOutputBuffer", tl_AMediaCodec_releaseOutputBuffer),
+    TL_WRAP("AMediaCodec_releaseOutputBufferAtTime", tl_AMediaCodec_releaseOutputBufferAtTime),
+    TL_WRAP("AMediaCodec_setOutputSurface", tl_AMediaCodec_setOutputSurface),
+    TL_WRAP("AMediaCodec_setParameters", tl_AMediaCodec_setParameters),
+    TL_WRAP("AMediaCodec_signalEndOfInputStream", tl_AMediaCodec_signalEndOfInputStream),
+    TL_WRAP("AMediaCodec_setAsyncNotifyCallback", tl_AMediaCodec_setAsyncNotifyCallback),
+    TL_WRAP("AMediaDataSource_new", tl_AMediaDataSource_new),
+    TL_WRAP("AMediaDataSource_delete", tl_AMediaDataSource_delete),
+    TL_WRAP("AMediaDataSource_setUserdata", tl_AMediaDataSource_setUserdata),
+    TL_WRAP("AMediaDataSource_setReadAt", tl_AMediaDataSource_setReadAt),
+    TL_WRAP("AMediaDataSource_setGetSize", tl_AMediaDataSource_setGetSize),
+    TL_WRAP("AMediaDataSource_setClose", tl_AMediaDataSource_setClose),
+    TL_WRAP("AMediaDataSource_setGetAvailableSize", tl_AMediaDataSource_setGetAvailableSize),
     TL_WRAP("AMediaExtractor_new", tl_AMediaExtractor_new),
     TL_WRAP("AMediaExtractor_delete", tl_AMediaExtractor_delete),
     TL_WRAP("AMediaExtractor_setDataSource", tl_AMediaExtractor_setDataSource),
     TL_WRAP("AMediaExtractor_setDataSourceFd", tl_AMediaExtractor_setDataSourceFd),
+    TL_WRAP("AMediaExtractor_setDataSourceCustom", tl_AMediaExtractor_setDataSourceCustom),
     TL_WRAP("AMediaExtractor_getTrackCount", tl_AMediaExtractor_getTrackCount),
     TL_WRAP("AMediaExtractor_getTrackFormat", tl_AMediaExtractor_getTrackFormat),
     TL_WRAP("AMediaExtractor_selectTrack", tl_AMediaExtractor_selectTrack),
     TL_WRAP("AMediaExtractor_unselectTrack", tl_AMediaExtractor_unselectTrack),
     TL_WRAP("AMediaExtractor_readSampleData", tl_AMediaExtractor_readSampleData),
+    TL_WRAP("AMediaExtractor_getSampleSize", tl_AMediaExtractor_getSampleSize),
     TL_WRAP("AMediaExtractor_getSampleTime", tl_AMediaExtractor_getSampleTime),
     TL_WRAP("AMediaExtractor_getSampleTrackIndex", tl_AMediaExtractor_getSampleTrackIndex),
     TL_WRAP("AMediaExtractor_getSampleFlags", tl_AMediaExtractor_getSampleFlags),
     TL_WRAP("AMediaExtractor_advance", tl_AMediaExtractor_advance),
     TL_WRAP("AMediaExtractor_seekTo", tl_AMediaExtractor_seekTo),
+    TL_WRAP("AMediaExtractor_getCachedDuration", tl_AMediaExtractor_getCachedDuration),
+    TL_WRAP("AMediaExtractor_getFileFormat", tl_AMediaExtractor_getFileFormat),
+    TL_WRAP("AMediaExtractor_getPsshInfo", tl_AMediaExtractor_getPsshInfo),
+    TL_WRAP("AMediaExtractor_getSampleCryptoInfo", tl_AMediaExtractor_getSampleCryptoInfo),
     TL_WRAP("AMediaFormat_new", tl_AMediaFormat_new),
     TL_WRAP("AMediaFormat_clear", tl_AMediaFormat_clear),
     TL_WRAP("AMediaFormat_delete", tl_AMediaFormat_delete),
+    TL_WRAP("AMediaFormat_copy", tl_AMediaFormat_copy),
+    TL_WRAP("AMediaFormat_getRect", tl_AMediaFormat_getRect),
+    TL_WRAP("AMediaFormat_setRect", tl_AMediaFormat_setRect),
     TL_WRAP("AMediaFormat_getFloat", tl_AMediaFormat_getFloat),
     TL_WRAP("AMediaFormat_getDouble", tl_AMediaFormat_getDouble),
     TL_WRAP("AMediaFormat_getInt32", tl_AMediaFormat_getInt32),
