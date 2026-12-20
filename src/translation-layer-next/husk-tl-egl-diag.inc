@@ -1056,18 +1056,32 @@ static int cap_diff(uint16_t owner, double sum[3], int *dark)
 
 static void cap_dirty(void) { if (cap_here()) C.dirty = true; }
 
+static void cap_log_offscreen(int fb, const char *why)
+{
+    static int last_k, n_logged;
+    if (C.k != last_k) { last_k = C.k; n_logged = 0; }
+    if (n_logged >= 16 || !diag_load()) return;
+    n_logged++;
+    int prog = 0, vp[4] = {0}, tex = 0;
+    a_glGetIntegerv(0x8B8D, &prog);
+    a_glGetIntegerv(0x0BA2, vp);
+    if (fb != 0 && DG.fb_att_iv) DG.fb_att_iv(0x8CA9, 0x8CE0, 0x8CD1, &tex);
+    tl_log_line("gldiag: cap%d %s: fbo %d (color tex %d) prog %d vp %d,%d %dx%d",
+                C.k, why, fb, tex, prog, vp[0], vp[1], vp[2], vp[3]);
+}
+
 static void cap_pre(void)
 {
     C.tracked = false;
     if (!C.active || C.failed || !diag_load()) return;
     int fb = 0; a_glGetIntegerv(0x8CA6, &fb);
     if (!C.chosen) {
-        if (!cap_choose(fb)) return;
+        if (!cap_choose(fb)) { cap_log_offscreen(fb, "offscreen(pre-scene)"); return; }
         C.chosen = true;
         if (C.failed || !cap_read(C.prev)) return;
         C.dirty = false;
     }
-    if ((unsigned)fb != C.fbo) { C.dirty = true; return; }
+    if ((unsigned)fb != C.fbo) { C.dirty = true; cap_log_offscreen(fb, "offscreen"); return; }
     if (C.dirty) {                            /* cleared, blitted to or drawn by something unseen since: re-read, without an owner */
         if (!cap_read(C.cur)) return;
         cap_diff(CAP_CLEARED, NULL, NULL);

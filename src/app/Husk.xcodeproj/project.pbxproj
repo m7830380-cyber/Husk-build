@@ -186,6 +186,7 @@
 		DD78A64F53CD2C615EB004B3 /* LICENSE-idevice-MIT.txt in Resources */ = {isa = PBXBuildFile; fileRef = A45038B8E06A02311695BE90 /* LICENSE-idevice-MIT.txt */; };
 		DFF5B4345D574C8ECC39122F /* SaveBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D01B6F6F9B57E73E4B319F2 /* SaveBackup.swift */; };
 		E165A4CCFD518F67D08A4696 /* husk-tl-bionic-ndk.c in Sources */ = {isa = PBXBuildFile; fileRef = FF5A120A4E0B3EE166D789C4 /* husk-tl-bionic-ndk.c */; };
+		A1B2C3D4E5F60718293A4B5C /* husk-tl-bionic-media.m in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F60718293A4B5C6D /* husk-tl-bionic-media.m */; };
 		E1D8644936CAA3C461BF8DC5 /* husk-tl-servicemanager.c in Sources */ = {isa = PBXBuildFile; fileRef = A608A6D652FCBA1A432EC48E /* husk-tl-servicemanager.c */; };
 		E1F5B2BE674BB476433BFCEF /* husk-tl-cocos-text.c in Sources */ = {isa = PBXBuildFile; fileRef = 9217F354B8587F75369229F8 /* husk-tl-cocos-text.c */; };
 		E2C01F517E73992A29E22EC2 /* husk-jit.js in Resources */ = {isa = PBXBuildFile; fileRef = B74F9AA42414905593B347BA /* husk-jit.js */; };
@@ -541,6 +542,7 @@
 		FE8922E7AB75C8C61B37986A /* husk-tl-jni-loop.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "husk-tl-jni-loop.c"; sourceTree = "<group>"; };
 		FF32BE604D93D4757E99BAF0 /* husk-console-host.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "husk-console-host.h"; sourceTree = "<group>"; };
 		FF5A120A4E0B3EE166D789C4 /* husk-tl-bionic-ndk.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = "husk-tl-bionic-ndk.c"; sourceTree = "<group>"; };
+		B2C3D4E5F60718293A4B5C6D /* husk-tl-bionic-media.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "husk-tl-bionic-media.m"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -733,6 +735,7 @@
 				7CC582FAC1F17C1C659C9D47 /* husk-tl-bionic-io.c */,
 				39B1A738A583D4E01CB15C60 /* husk-tl-bionic-ldbl.c */,
 				FF5A120A4E0B3EE166D789C4 /* husk-tl-bionic-ndk.c */,
+				B2C3D4E5F60718293A4B5C6D /* husk-tl-bionic-media.m */,
 				7F8AFBCC1E9A402444C2D1E6 /* husk-tl-bionic-net.c */,
 				C2150DD286E82127CB5B7C8B /* husk-tl-bionic-pthread.c */,
 				42C4CB582E3E0D917E2DBB4C /* husk-tl-bionic-str.c */,
@@ -1253,6 +1256,7 @@
 				BA42565FACC0AAC10D8FEAF6 /* husk-tl-bionic-io.c in Sources */,
 				2A3E4ED499EAA7EDDFCB3EE2 /* husk-tl-bionic-ldbl.c in Sources */,
 				E165A4CCFD518F67D08A4696 /* husk-tl-bionic-ndk.c in Sources */,
+				A1B2C3D4E5F60718293A4B5C /* husk-tl-bionic-media.m in Sources */,
 				3519D130E3ACECEB2A25D174 /* husk-tl-bionic-net.c in Sources */,
 				6A8A2290222C62C81EBF2E3E /* husk-tl-bionic-pthread.c in Sources */,
 				CEA21B89D80905F908AEF47D /* husk-tl-bionic-str.c in Sources */,
