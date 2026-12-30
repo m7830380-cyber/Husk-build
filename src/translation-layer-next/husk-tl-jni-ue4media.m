@@ -137,10 +137,9 @@ static void MP_setDataSourceAsset(tl_jcall *c)
         tl_zip z; char err[160];
         if (tl_zip_open(&z, apk, err, sizeof(err))) {
             const tl_zip_entry *e = tl_zip_find(&z, entry);
-            if (e && e->method == 0 && e->local_offset + 30 < z.size) {
-                const uint8_t *h = z.map + e->local_offset;
-                uint16_t nlen, elen; memcpy(&nlen, h + 26, 2); memcpy(&elen, h + 28, 2);
-                uint64_t data = e->local_offset + 30 + nlen + elen, off = (uint64_t)c->args[2].j, size = (uint64_t)c->args[3].j;
+            uint64_t data = 0;
+            if (e && e->method == 0 && tl_zip_data_offset(&z, e, &data)) {
+                uint64_t off = (uint64_t)c->args[2].j, size = (uint64_t)c->args[3].j;
                 if (!size) size = e->usize - off;
                 tl_zip_close(&z);
                 ok = set_file(c, apk, data + off, size);
