@@ -439,13 +439,8 @@ public final class ViewRoot implements ViewParent {
             c.clipRect(0, 0, r.mW, r.mH);
             if (r.mLp.alpha < 1f) c.saveLayerAlpha(0, 0, r.mW, r.mH, Math.round(r.mLp.alpha * 255));
             drew = true;
-<<<<<<< HEAD
-            try {
-                r.mView.draw(c);
-=======
             try (Processes.Scope ignored = Processes.enter(Processes.owner(r.mView.getContext()))) {
-                r.mView.draw(sCanvas);
->>>>>>> 3.5.1
+                r.mView.draw(c);
             } catch (RuntimeException e) {
                 android.util.Log.e("ViewRoot", "drawing the window threw", e);
             }
