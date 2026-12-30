@@ -61,9 +61,19 @@ public final class ViewRoot implements ViewParent {
         scheduleFrame();
         return r;
     }
+    /* the app draws with GL: Husk's EGL surface is the whole screen and the renderer's viewport starts at its corner, so the app's
+       window has the whole screen too -- inset, its views (and touches) sat off the picture by the notch and the home indicator */
+    private static boolean sGLScreen;
+    public static void huskGLReset() { sGLScreen = false; }
+    public static void huskGLTakesScreen() {
+        if (sGLScreen) return;
+        sGLScreen = true;
+        for (ViewRoot v : sRoots) v.requestApplyInsets();
+    }
     private WindowInsets computeInsets() {
         boolean full = mLp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION || mLp.type == WindowManager.LayoutParams.TYPE_APPLICATION;
         if (!full) return WindowInsets.huskOf(0, 0, 0, 0, Math.max(0, sImeBottom - (screenH() - mY - mH)), null);
+        if (sGLScreen) return WindowInsets.huskOf(0, 0, 0, 0, sImeBottom, cutout());
         if (!barsHidden()) {
             // bars showing: the top is the status bar, the bottom the home indicator, the sides only the notch and the screen's
             // corners -- a cutout, which a window that lays out into it (short edges, always) covers. A fullscreen window (no status
@@ -200,13 +210,13 @@ public final class ViewRoot implements ViewParent {
         sScheduled = false;
         long t0 = System.nanoTime(), g0 = Gfx.frameNanos(0), c0 = Gfx.frameNanos(1);
         ArrayList<ViewRoot> roots = new ArrayList<>(sRoots);
-        for (ViewRoot r : roots) if (!r.mRemoved) r.performLayout();
+        for (ViewRoot r : roots) if (!r.mRemoved) try (Processes.Scope ignored = Processes.enter(Processes.owner(r.mView.getContext()))) { r.performLayout(); }
         long t1 = System.nanoTime(), g1 = Gfx.frameNanos(0);
-        for (ViewRoot r : roots) if (!r.mRemoved && r.mObserver.dispatchOnPreDraw()) { scheduleFrame(); }
+        for (ViewRoot r : roots) if (!r.mRemoved) try (Processes.Scope ignored = Processes.enter(Processes.owner(r.mView.getContext()))) { if (r.mObserver.dispatchOnPreDraw()) scheduleFrame(); }
         long t2 = System.nanoTime(), g2 = Gfx.frameNanos(0);
         sPresentNs = 0;
         drawAll(roots);
-        for (ViewRoot r : roots) if (!r.mRemoved) r.mObserver.dispatchOnDraw();
+        for (ViewRoot r : roots) if (!r.mRemoved) try (Processes.Scope ignored = Processes.enter(Processes.owner(r.mView.getContext()))) { r.mObserver.dispatchOnDraw(); }
         long t3 = System.nanoTime(), g3 = Gfx.frameNanos(0), c3 = Gfx.frameNanos(1);
         frameStats(t0, t1 - t0, g1 - g0, t2 - t1, g2 - g1, t3 - t2, g3 - g2, c3 - c0);
     }
@@ -429,8 +439,13 @@ public final class ViewRoot implements ViewParent {
             c.clipRect(0, 0, r.mW, r.mH);
             if (r.mLp.alpha < 1f) c.saveLayerAlpha(0, 0, r.mW, r.mH, Math.round(r.mLp.alpha * 255));
             drew = true;
+<<<<<<< HEAD
             try {
                 r.mView.draw(c);
+=======
+            try (Processes.Scope ignored = Processes.enter(Processes.owner(r.mView.getContext()))) {
+                r.mView.draw(sCanvas);
+>>>>>>> 3.5.1
             } catch (RuntimeException e) {
                 android.util.Log.e("ViewRoot", "drawing the window threw", e);
             }

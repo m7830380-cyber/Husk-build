@@ -302,6 +302,9 @@ public final class ResTable {
         }
         return 0;
     }
+    /* Each entry once: its name is the same in every configuration, and an app like VK has its strings in dozens of languages and its
+       drawables at several densities -- going over every configuration made millions of strings (the runtime frees nothing), and
+       VK ran out of memory before its first frame. */
     private void indexNames(Package p) {
         HashMap<String, Integer> m = new HashMap<>();
         for (Type t : p.types) {
@@ -321,7 +324,7 @@ public final class ResTable {
                     int fl = b.getShort(o + 2) & 0xffff;
                     int key = (fl & 8) != 0 ? (b.getShort(o) & 0xffff) : b.getInt(o + 4);
                     String k = tc.keys.get(key);
-                    int id = (p.id << 24) | (t.id << 16) | e;
+                    Integer id = (p.id << 24) | (t.id << 16) | e;
                     m.put(prefix + k, id);
                     if (k.indexOf('.') >= 0) m.put(prefix + k.replace('.', '_'), id);
                 }

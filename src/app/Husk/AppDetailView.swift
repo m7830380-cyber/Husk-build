@@ -24,6 +24,11 @@ enum LibraryRoute: Hashable {
     @Published var tab: HuskTab = .home
     @Published var home: [LibraryRoute] = []
     @Published var library: [LibraryRoute] = []
+    /// The home screen's own stack: the pages its icons push. Kept apart from
+    /// `home` because the tab UI's stack stays mounted underneath the home screen,
+    /// and two stacks bound to one path both build the route -- the hidden one
+    /// would take the page that clears a game's one-shot autoplay.
+    @Published var springboardPath: [LibraryRoute] = []
     @Published var libraryFilter: LibraryFilter = .all
     /// The platform chips on Home and in the Library: one choice, shared by both.
     @Published var platform: PlatformFilter = .all
@@ -81,8 +86,9 @@ enum LibraryRoute: Hashable {
 
     /// Pick APKs or bundles; Husk then asks where they go.
     func addSomething() {
-        // .folder too: a PS4 game is an extracted folder
-        HuskFilePicker.present(types: [.item, .folder]) { urls in IncomingFiles.shared.receive(urls) }
+        // Files only, as copies: iOS 27's picker never calls back if this sheet also asks for
+        // folders, or if it opens the original in place. A PS4 game folder is dropped on Import.
+        HuskFilePicker.present(types: [.item], asCopy: true) { urls in IncomingFiles.shared.receive(urls) }
     }
 }
 
