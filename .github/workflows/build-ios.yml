@@ -47,14 +47,38 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install xcodegen qemu ldid
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen ldid
+          chmod +x scripts/*.sh src/java-framework/build.sh
+
+      - name: Cache prebuilts
+        id: cache-prebuilts
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ios-arm64/lib/libqemu-aarch64-softmmu.dylib
+            build/ios-arm64/lib/libhuskps4.dylib
+            build/ios-arm64/sysroot/lib/libANGLE-shared.dylib
+            build/java-runtime
+            build/android-system
+            guests/phase0
+            third_party/build/qemu-10.0.12-utm/pc-bios
+          key: prebuilts-${{ hashFiles('scripts/fetch_prebuilts.sh') }}
 
       - name: Fetch and stage prebuilts
+        if: steps.cache-prebuilts.outputs.cache-hit != 'true'
         run: |
           chmod +x scripts/*.sh src/java-framework/build.sh
           ./scripts/fetch_prebuilts.sh
 
+      - name: Cache MoltenVK
+        id: cache-moltenvk
+        uses: actions/cache@v4
+        with:
+          path: build/ios-arm64/lib/MoltenVK.xcframework
+          key: moltenvk-v1.4.2-${{ hashFiles('scripts/build_moltenvk_ios.sh', 'patches/husk-spirv-cross-*.patch') }}
+
       - name: Build patched MoltenVK (iOS)
+        if: steps.cache-moltenvk.outputs.cache-hit != 'true'
         run: |
           ./scripts/build_moltenvk_ios.sh
 
@@ -67,12 +91,33 @@ jobs:
           tar -xzf build/ios-arm64/mesa-zink-ios.tar.gz -C build/ios-arm64
           ls -la build/ios-arm64/zink/lib
 
+      - name: Cache rppairing
+        id: cache-rppairing
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ios-arm64/lib/libhusk_rppairing.a
+            src/app/Husk/Resources/legal/LICENSES-rppairing-crates.txt
+          key: rppairing-${{ hashFiles('scripts/build_rppairing_ios.sh', 'src/rppairing-ios/**') }}
+
       - name: Build rppairing
+        if: steps.cache-rppairing.outputs.cache-hit != 'true'
         run: |
           ./scripts/build_rppairing_ios.sh
 
+      - name: Cache Java framework
+        id: cache-java-framework
+        uses: actions/cache@v4
+        with:
+          path: |
+            third_party/tools/r8.jar
+            build/java-runtime/husk-framework.dex
+          key: java-fw-${{ hashFiles('src/java-framework/**') }}
+
       - name: Build updated Java framework
+        if: steps.cache-java-framework.outputs.cache-hit != 'true'
         run: |
+          chmod +x src/java-framework/build.sh
           ./src/java-framework/build.sh build/java-runtime/husk-framework.dex
 
       - name: Build Husk IPA (Ad-Hoc / Sideload)
