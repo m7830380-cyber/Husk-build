@@ -11,6 +11,8 @@
 
 #include "husk-tl-bionic.h"
 #include "husk-tl-dexindex.h"
+#include "husk-tl-gc.h"
+#include "husk-tl-swap.h"
 #include "husk-tl-va.h"
 
 /* ---------------------------------------------------------------- types */
@@ -43,11 +45,13 @@ static inline void count_alloc(tl_jclass *cls, uint64_t bytes)
 }
 static jobj *obj_alloc(uint8_t kind, tl_jclass *cls)
 {
+    if (kind != TL_K_CLASS) tl_gc_maybe_collect();
     jobj *o = calloc(1, sizeof(*o));
     count_alloc(cls, sizeof(*o));
     o->refs = 1;
     o->kind = kind;
     o->cls = cls;
+    if (kind != TL_K_CLASS) tl_gc_register(o, sizeof(*o));
     return o;
 }
 
@@ -160,7 +164,12 @@ jobj *tl_jni_new_object(tl_jclass *cls)
     jobj *o = obj_alloc(TL_K_OBJECT, cls);
     if (tl_dvm && cls && cls->dvm) {
         uint32_t n = tl_dvm->instance_slots(cls);
-        if (n) { o->fields = calloc(n, sizeof(jvalue)); o->nfields = n; if (cls) __atomic_add_fetch(&cls->nbytes, (uint64_t)n * sizeof(jvalue), __ATOMIC_RELAXED); }
+        if (n) {
+            o->fields = calloc(n, sizeof(jvalue));
+            o->nfields = n;
+            if (cls) __atomic_add_fetch(&cls->nbytes, (uint64_t)n * sizeof(jvalue), __ATOMIC_RELAXED);
+            tl_gc_note_bytes((size_t)n * sizeof(jvalue));
+        }
     }
     return o;
 }
@@ -169,7 +178,9 @@ jobj *tl_jni_new_string(const char *utf8)
 {
     jobj *o = obj_alloc(TL_K_STRING, tl_jni_class("java/lang/String"));
     o->str.utf8 = strdup(utf8 ? utf8 : "");
-    if (o->cls) __atomic_add_fetch(&o->cls->nbytes, strlen(o->str.utf8) + 1, __ATOMIC_RELAXED);
+    size_t sb = strlen(o->str.utf8) + 1;
+    if (o->cls) __atomic_add_fetch(&o->cls->nbytes, sb, __ATOMIC_RELAXED);
+    tl_gc_note_bytes(sb);
     return o;
 }
 
@@ -186,8 +197,11 @@ jobj *tl_jni_new_prim_array(char etype, uint32_t len)
     char cn[4] = { '[', etype, 0 };
     jobj *o = obj_alloc(TL_K_PRIM_ARRAY, tl_jni_class(cn));
     o->arr.esz = esz_of(etype); o->arr.etype = etype; o->arr.len = len;
-    o->arr.data = calloc(len ? len : 1, o->arr.esz);
-    if (o->cls) __atomic_add_fetch(&o->cls->nbytes, (uint64_t)len * o->arr.esz, __ATOMIC_RELAXED);
+    size_t bytes = (size_t)len * o->arr.esz;
+    void *buf = bytes >= tl_swap_threshold() ? tl_swap_alloc(bytes, 3 /* PROT_READ|PROT_WRITE */, NULL, false) : NULL;
+    o->arr.data = buf ? buf : calloc(len ? len : 1, o->arr.esz);
+    if (o->cls) __atomic_add_fetch(&o->cls->nbytes, (uint64_t)bytes, __ATOMIC_RELAXED);
+    tl_gc_note_bytes(bytes);
     return o;
 }
 
@@ -199,6 +213,7 @@ jobj *tl_jni_new_obj_array(tl_jclass *elem, uint32_t len)
     o->oarr.len = len;
     o->oarr.v = calloc(len ? len : 1, sizeof(jobj *));
     if (o->cls) __atomic_add_fetch(&o->cls->nbytes, (uint64_t)len * sizeof(jobj *), __ATOMIC_RELAXED);
+    tl_gc_note_bytes((size_t)len * sizeof(jobj *));
     return o;
 }
 
@@ -498,12 +513,17 @@ void tl_jni_throw(const char *cls, const char *msg)
     jobj *e = tl_jni_new_object(tl_jni_class(cls));
     jvalue v; v.l = tl_jni_new_string(msg ? msg : "");
     tl_jni_set_field(e, "detailMessage", "Ljava/lang/String;", v);
-    t_pending = e;
+    tl_jni_set_pending(e);
     tl_log_line("jni: throwing %s: %s", cls, msg ? msg : "");
 }
 bool tl_jni_pending(void) { return t_pending != NULL; }
 jobj *tl_jni_pending_object(void) { return t_pending; }
-void tl_jni_set_pending(jobj *e) { t_pending = e; }
+void tl_jni_set_pending(jobj *e)
+{
+    static __thread bool registered;
+    if (!registered) { registered = true; tl_gc_register_tls_root(&t_pending); }
+    t_pending = e;
+}
 void tl_jni_clear(void) { t_pending = NULL; }
 
 /* --------------------------------------------------------------- calling */
@@ -711,7 +731,7 @@ static uint8_t jni_IsInstanceOf(void *env, jo obj, jo cls)
     return assignable(oc, cls->klass.jc);
 }
 
-static int32_t jni_Throw(void *env, jo t) { (void)env; t_pending = t; return 0; }
+static int32_t jni_Throw(void *env, jo t) { (void)env; tl_jni_set_pending(t); return 0; }
 static int32_t jni_ThrowNew(void *env, jo cls, const char *msg) { (void)env; tl_jni_throw(cls && cls->kind == TL_K_CLASS ? cls->klass.jc->name : "java/lang/Error", msg); return 0; }
 static void jni_ExceptionDescribe(void *env);
 static jo jni_ExceptionOccurred(void *env)
@@ -731,8 +751,8 @@ static void jni_ExceptionClear(void *env) { if (t_pending && g_trace >= 2) { tl_
 static void jni_FatalError(void *env, const char *msg) { (void)env; tl_log_line("jni: FatalError: %s", msg); abort(); }
 static int32_t jni_PushLocalFrame(void *env, int32_t cap) { (void)env; (void)cap; return 0; }
 static jo jni_PopLocalFrame(void *env, jo r) { (void)env; return r; }
-static jo jni_NewGlobalRef(void *env, jo o) { (void)env; return tl_jni_ref(o); }
-static void jni_DeleteGlobalRef(void *env, jo o) { (void)env; tl_jni_unref(o); }
+static jo jni_NewGlobalRef(void *env, jo o) { (void)env; if (o && o->kind != TL_K_CLASS) __atomic_add_fetch(&o->grefs, 1, __ATOMIC_RELAXED); return tl_jni_ref(o); }
+static void jni_DeleteGlobalRef(void *env, jo o) { (void)env; if (o && o->kind != TL_K_CLASS && o->grefs > 0) __atomic_sub_fetch(&o->grefs, 1, __ATOMIC_ACQ_REL); tl_jni_unref(o); }
 static void jni_DeleteLocalRef(void *env, jo o) { (void)env; tl_jni_unref(o); }
 static uint8_t jni_IsSameObject(void *env, jo a, jo b) { (void)env; return a == b; }
 static jo jni_NewLocalRef(void *env, jo o) { (void)env; return tl_jni_ref(o); }
@@ -1337,4 +1357,21 @@ tl_jclass *tl_jni_find_declared(const char *name)
     tl_jni_wait_linked(c);
     if (c && c->missing && !c->dvm) return NULL;      /* the placeholder a failed FindClass left: Class.forName must not find it */
     return c;
+}
+
+void tl_jni_gc_roots(tl_gc_root_fn emit, void *ctx)
+{
+    pthread_mutex_lock(&g_lock);
+    for (int b = 0; b < NBUCKETS; b++) {
+        for (tl_jclass *c = g_classes[b]; c; c = c->next) {
+            if (c->mirror) emit(c->mirror, ctx);
+            if (c->statics) {
+                for (int i = 0; i < c->nstatics; i++) emit(c->statics[i].l, ctx);
+            }
+            for (int i = 0; i < c->nfields; i++) {
+                if (c->fields[i]->detached) emit(c->fields[i]->dval.l, ctx);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
 }

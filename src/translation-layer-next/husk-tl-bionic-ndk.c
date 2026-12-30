@@ -5,6 +5,7 @@
  */
 #define _DARWIN_C_SOURCE
 #include "husk-tl-bionic.h"
+#include "husk-tl-swap.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -345,6 +346,7 @@ static void *b_AAssetManager_open(void *mgr, const char *name, int mode)
         const uint8_t *data; size_t n; bool owned; char err[160];
         if (!tl_zip_data(z, e, (size_t)2 << 30, &data, &n, &owned, err, sizeof(err))) {
             tl_log_line("assets: %s: %s", name, err);
+            tl_diag_record("AAssetManager_open", name, 5);
             return NULL;
         }
         /* Unity 6's Mimalloc aborts under AOT: its arena trim munmaps huge reservations that

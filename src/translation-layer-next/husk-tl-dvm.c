@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "husk-tl-bionic.h"
+#include "husk-tl-gc.h"
 #include "husk-tl-internal.h"
 #include "husk-tl-arm32.h"
 #include "husk-tl-ld.h"
@@ -2640,4 +2641,21 @@ bool tl_dvm_call_static(const char *cls, const char *name, const char *sig, cons
     if (!dvm_ensure_init(c)) return false;
     jvalue r; if (!ret) ret = &r;
     return dvm_call(m, NULL, args, ret);
+}
+
+void tl_dvm_gc_roots(tl_gc_root_fn emit, void *ctx)
+{
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_ndex; i++) {
+        dvm_dex *d = g_dex[i];
+        if (!d) continue;
+        if (d->loader) emit(d->loader, ctx);
+        if (d->scache) {
+            for (uint32_t j = 0; j < d->nstr; j++) {
+                jobj *s = __atomic_load_n(&d->scache[j], __ATOMIC_ACQUIRE);
+                if (s) emit(s, ctx);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
 }

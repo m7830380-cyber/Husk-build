@@ -11,6 +11,7 @@
 #include "husk-tl-dvm-gl.h"
 #include "husk-tl-aosp.h"
 #include "husk-tl-dvm.h"
+#include "husk-tl-swap.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <fcntl.h>
@@ -300,7 +301,7 @@ NAT(N_vibrate) { (void)self; (void)a; (void)ret; if (A.cfg.vibrate) A.cfg.vibrat
 NAT(N_openUrl) { (void)self; (void)ret; const char *u = tl_jni_string(a[0].l); tl_log_line("javaapp: open %s", u ? u : "?"); if (A.cfg.open_url && u) A.cfg.open_url(u); return true; }
 /* Process.killProcess with an activity of the app's own on its way: JNI methods bind to the libraries loaded from here on */
 NAT(N_processRestarted) { (void)self; (void)a; (void)ret; void tl_ld_jni_restart(void); tl_ld_jni_restart(); tl_log_line("javaapp: the app restarts its process; JNI methods bind to libraries loaded from now on"); return true; }
-NAT(N_exit) { (void)self; (void)a; (void)ret; tl_log_line("javaapp: the app finished"); atomic_store(&A.ended, true); return true; }
+NAT(N_exit) { (void)self; (void)a; (void)ret; tl_log_line("javaapp: the app finished"); tl_diag_dump("Native.exit"); atomic_store(&A.ended, true); return true; }
 NAT(N_uptimeNanos) { (void)self; (void)a; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); *ret = J((int64_t)t.tv_sec * 1000000000ll + t.tv_nsec); return true; }
 NAT(N_registerProcessLoader) { (void)self; *ret = I(dvm_register_process_loader(a[0].l)); return true; }
 NAT(N_pollInput)

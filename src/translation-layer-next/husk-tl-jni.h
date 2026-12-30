@@ -36,6 +36,7 @@ enum { TL_K_OBJECT, TL_K_CLASS, TL_K_STRING, TL_K_PRIM_ARRAY, TL_K_OBJ_ARRAY };
 
 struct jobj {
     uint32_t refs;
+    uint32_t grefs;
     uint8_t kind;
     tl_jclass *cls;
     union {

@@ -9,6 +9,7 @@
  */
 #define _DARWIN_C_SOURCE
 #include "husk-tl-bionic.h"
+#include "husk-tl-swap.h"
 const char *tl_ld_main_apk(void);
 bool tl_ld_aot_contains(const void *addr);
 bool tl_ld_covers(const void *addr, size_t bytes);
@@ -1131,6 +1132,7 @@ static int b_open(const char *path, int flags, unsigned mode)
     TL_ERRNO_END();
     { static int tr = -1; if (tr < 0) tr = getenv("TL_FILE_TRACE") ? atoi(getenv("TL_FILE_TRACE")) : 0; if (tr) tl_log_line("file: open(%s, %#x) -> %d%s", path, flags, fd, fd < 0 ? (e == ENOENT ? " ENOENT" : " error") : ""); }
     if (fd < 0 && e == ENOENT) tl_note_missing_file(path);
+    if (fd < 0) tl_diag_record("open", path, e);
     return fd;
 }
 static int b___open_2(const char *path, int flags) { return b_open(path, flags, 0); }
@@ -2315,9 +2317,16 @@ static void *b_mmap(void *addr, size_t len, int prot, int flags, int fd, long of
         errno = ENOMEM;
         refuse = true;
     }
-    void *r = refuse || (force_phantom && compressed_heap_request(len) && prot == 0 && (flags & 0x20) && !(flags & 0x10)) ? MAP_FAILED
-            : shifted ? shifted_file_map(addr, len, prot_filter(prot, "mmap"), df, fd, off)
-            : mmap(addr, len, prot_filter(prot, "mmap"), df, (flags & 0x20) ? -1 : fd, off);
+    void *r = MAP_FAILED;
+    if (!refuse && (flags & 0x20) && !(flags & 0x10) && (prot & (PROT_READ | PROT_WRITE)) && !(prot & PROT_EXEC) && len >= tl_swap_threshold()) {
+        void *sr = tl_swap_alloc(len, prot_filter(prot, "mmap"), addr, false);
+        if (sr) { r = sr; errno = 0; }
+    }
+    if (r == MAP_FAILED) {
+        r = refuse || (force_phantom && compressed_heap_request(len) && prot == 0 && (flags & 0x20) && !(flags & 0x10)) ? MAP_FAILED
+                : shifted ? shifted_file_map(addr, len, prot_filter(prot, "mmap"), df, fd, off)
+                : mmap(addr, len, prot_filter(prot, "mmap"), df, (flags & 0x20) ? -1 : fd, off);
+    }
     size_t anon_len = len;
     if (r == MAP_FAILED && (errno == ENOMEM || force_phantom) && prot == 0 && (flags & 0x20) && !(flags & 0x10)) {
         r = phantom_reserve(len);
@@ -2352,6 +2361,7 @@ static int b_munmap(void *a, size_t l)
         return 0;
     }
     { int sr; if (shifted_unmap(a, &sr)) { mm_trace("munmap", a, l, sr, errno); return sr; } }
+    if (tl_swap_free(a, l)) { mm_trace("munmap", a, l, 0, 0); return 0; }
     size_t real = phantom_clamp((uintptr_t)a, l);
     if (real == 0) return 0;                                 /* the half of a phantom range that was never mapped */
     anon_remove((uintptr_t)a, real);

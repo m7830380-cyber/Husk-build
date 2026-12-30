@@ -6,6 +6,7 @@
  */
 #define _DARWIN_C_SOURCE
 #include "husk-tl-dvm-internal.h"
+#include "husk-tl-gc.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -912,9 +913,19 @@ NAT(Throwable_getStack)
 
 /* ================================================================== Runtime */
 
-NAT(Runtime_freeMemory) { UNUSED; *ret = J(256ll << 20); return true; }
-NAT(Runtime_maxMemory) { UNUSED; *ret = J(512ll << 20); return true; }
-NAT(Runtime_gc) { UNUSED; return true; }
+void tl_dvm_natives_gc_roots(tl_gc_root_fn emit, void *ctx)
+{
+    pthread_mutex_lock(&g_intern_lock);
+    for (uint32_t i = 0; i < g_icap; i++) {
+        if (g_interned[i]) emit(g_interned[i], ctx);
+    }
+    pthread_mutex_unlock(&g_intern_lock);
+}
+
+NAT(Runtime_freeMemory) { UNUSED; uint64_t live = 0, maxb = 0; tl_gc_stats(&live, NULL, &maxb); *ret = J(maxb > live ? (int64_t)(maxb - live) : 0); return true; }
+NAT(Runtime_totalMemory) { UNUSED; uint64_t live = 0; tl_gc_stats(&live, NULL, NULL); *ret = J((int64_t)(live < (64ull << 20) ? (64ull << 20) : live)); return true; }
+NAT(Runtime_maxMemory) { UNUSED; uint64_t maxb = 0; tl_gc_stats(NULL, NULL, &maxb); *ret = J((int64_t)maxb); return true; }
+NAT(Runtime_gc) { UNUSED; tl_gc_collect(); return true; }
 NAT(Runtime_exit) { (void)self; (void)ret; tl_log_line("dvm: Runtime.exit(%d)", a[0].i); _exit(a[0].i); }
 NAT(Runtime_nativeLoad)
 {
@@ -2046,7 +2057,7 @@ static const entry k_natives[] = {
     { "java/lang/Throwable", "nativeGetStackTrace", "(Ljava/lang/Object;)[Ljava/lang/StackTraceElement;", Throwable_getStack },
 
     { "java/lang/Runtime", "freeMemory", "()J", Runtime_freeMemory },
-    { "java/lang/Runtime", "totalMemory", "()J", Runtime_maxMemory },
+    { "java/lang/Runtime", "totalMemory", "()J", Runtime_totalMemory },
     { "java/lang/Runtime", "maxMemory", "()J", Runtime_maxMemory },
     { "java/lang/Runtime", "nativeGc", "()V", Runtime_gc },
     { "java/lang/Runtime", "nativeExit", "(I)V", Runtime_exit },
