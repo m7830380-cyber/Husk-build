@@ -231,10 +231,6 @@ jobs:
             build/java-runtime/husk-framework.dex
           key: java-fw-${{ hashFiles('src/java-framework/**') }}
 
-      - name: Build Husk IPA (Ad-Hoc / Sideload)
-        run: |
-          ./scripts/package_ipa.sh build/Husk.ipa
-
       - name: Build Husk TIPA (TrollStore)
         run: |
           ./scripts/package_ipa.sh --trollstore build/Husk.tipa
@@ -244,7 +240,6 @@ jobs:
         with:
           name: Husk-iOS
           path: |
-            build/Husk.ipa
             build/Husk.tipa
           if-no-files-found: error
 
@@ -270,8 +265,8 @@ jobs:
           )
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/Husk.ipa build/Husk.tipa --clobber
+            gh release upload "$TAG" build/Husk.tipa --clobber
             gh release edit "$TAG" --notes "$NOTES"
           else
-            gh release create "$TAG" build/Husk.ipa build/Husk.tipa --title "$TITLE" --notes "$NOTES"
+            gh release create "$TAG" build/Husk.tipa --title "$TITLE" --notes "$NOTES"
           fi
