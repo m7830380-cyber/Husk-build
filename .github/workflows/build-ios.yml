@@ -40,9 +40,9 @@ jobs:
               CUR="$(gh run list -R "$GITHUB_REPOSITORY" -w probe-arm64.yml --limit 1 --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)"
               if [ -n "$CUR" ] && [ "$CUR" != "0" ] && [ "$CUR" != "$BEFORE" ]; then
                 PROBE_ID="$CUR"
-                ST="$(gh run view "$PROBE_ID" -R "$GITHUB_REPOSITORY" --json status -q '.status' 2>/dev/null || echo queued)"
+                ST="$(gh run view "$PROBE_ID" -R "$GITHUB_REPOSITORY" --json status,conclusion -q '.status + ":" + (.conclusion // "")' 2>/dev/null || echo queued:)"
                 echo "Probe $PROBE_ID status: $ST"
-                if [ "$ST" = "in_progress" ] || [ "$ST" = "completed" ]; then
+                if [ "$ST" = "completed:success" ]; then
                   RUNNER="macos-15"
                   break
                 fi

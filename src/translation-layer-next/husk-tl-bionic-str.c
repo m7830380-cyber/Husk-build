@@ -243,10 +243,14 @@ static void *b_fopen(const char *path, const char *mode)
     char buf[1024];
     int sfd = tl_synth_open(path);
     if (sfd >= 0) return fdopen(sfd, mode[0] == 'r' ? "r" : "r");
-    if (mode[0] == 'r') {
+    if (mode && mode[0] == 'r' && !strchr(mode, '+')) {
         int tl_bionic_open_virtual_ro(const char *path);
         int vfd = tl_bionic_open_virtual_ro(path);
-        if (vfd >= 0) return fdopen(vfd, mode);
+        if (vfd >= 0) {
+            FILE *vf = fdopen(vfd, mode);
+            if (vf) return vf;
+            close(vfd);
+        }
     }
     const char *real = tl_path_resolve(path, buf, sizeof(buf));
     TL_ERRNO_BEGIN();

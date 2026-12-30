@@ -31,8 +31,8 @@ static swap_entry g_swap_entries[SWAP_MAX_ENTRIES];
 static int g_swap_nentries;
 static uint64_t g_swap_used;
 static uint64_t g_swap_budget = 2048ull << 20; /* 2 GiB cap */
-static size_t g_swap_thresh = 2u << 20;        /* 2 MiB minimum */
-static bool g_swap_on = true;
+static _Atomic size_t g_swap_thresh = 2u << 20; /* 2 MiB minimum */
+static _Atomic bool g_swap_on = true;
 static bool g_swap_dir_ok;
 static char g_swap_dir[1024];
 static _Atomic uint64_t g_swap_seq;
@@ -53,11 +53,12 @@ static void swap_cleanup_old(const char *dir)
 
 static void swap_refresh_env(void)
 {
-    if (!g_swap_dir_ok) { g_swap_on = false; return; }
+    if (!g_swap_dir_ok) { atomic_store_explicit(&g_swap_on, false, memory_order_relaxed); return; }
     const char *env = getenv("TL_SWAP");
-    g_swap_on = !(env && !strcmp(env, "0"));
+    atomic_store_explicit(&g_swap_on, !(env && !strcmp(env, "0")), memory_order_relaxed);
     const char *th = getenv("TL_SWAP_THRESHOLD");
-    g_swap_thresh = (th && atoll(th) > 0) ? (size_t)atoll(th) : (2u << 20);
+    size_t t = (th && atoll(th) > 0) ? (size_t)atoll(th) : (2u << 20);
+    atomic_store_explicit(&g_swap_thresh, t, memory_order_relaxed);
 }
 
 static void swap_init_once(void)
@@ -82,27 +83,27 @@ static void swap_init_once(void)
     g_swap_dir_ok = g_swap_budget >= (32ull << 20);
     swap_refresh_env();
     tl_log_line("swap: %s (dir=%s, thresh=%zu KiB, budget=%llu MiB)",
-                g_swap_on ? "enabled" : "disabled", g_swap_dir,
-                g_swap_thresh >> 10, (unsigned long long)(g_swap_budget >> 20));
+                atomic_load_explicit(&g_swap_on, memory_order_relaxed) ? "enabled" : "disabled", g_swap_dir,
+                atomic_load_explicit(&g_swap_thresh, memory_order_relaxed) >> 10, (unsigned long long)(g_swap_budget >> 20));
 }
 
 bool tl_swap_enabled(void)
 {
     pthread_once(&g_swap_once, swap_init_once);
     swap_refresh_env();
-    return g_swap_on;
+    return atomic_load_explicit(&g_swap_on, memory_order_relaxed);
 }
 
 size_t tl_swap_threshold(void)
 {
     pthread_once(&g_swap_once, swap_init_once);
     swap_refresh_env();
-    return g_swap_thresh;
+    return atomic_load_explicit(&g_swap_thresh, memory_order_relaxed);
 }
 
 void *tl_swap_alloc(size_t len, int prot, void *hint, bool fixed)
 {
-    if (!tl_swap_enabled() || len < g_swap_thresh) return NULL;
+    if (!tl_swap_enabled() || len < atomic_load_explicit(&g_swap_thresh, memory_order_relaxed)) return NULL;
     if (prot & PROT_EXEC) return NULL;
 
     pthread_mutex_lock(&g_swap_lock);
@@ -145,9 +146,12 @@ bool tl_swap_free(void *addr, size_t len)
     bool found = false;
 
     pthread_mutex_lock(&g_swap_lock);
+    size_t len_pg = (len + 0x3fffu) & ~(size_t)0x3fffu;
     for (int i = 0; i < g_swap_nentries; i++) {
-        if (g_swap_entries[i].addr == a && (len == 0 || g_swap_entries[i].len == len)) {
-            mapped_len = g_swap_entries[i].len;
+        size_t elen = g_swap_entries[i].len;
+        size_t elen_pg = (elen + 0x3fffu) & ~(size_t)0x3fffu;
+        if (g_swap_entries[i].addr == a && (len == 0 || elen == len || elen_pg == len_pg)) {
+            mapped_len = elen;
             g_swap_entries[i] = g_swap_entries[--g_swap_nentries];
             g_swap_used = g_swap_used >= mapped_len ? g_swap_used - mapped_len : 0;
             found = true;

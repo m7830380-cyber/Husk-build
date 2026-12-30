@@ -474,6 +474,17 @@ static bool air_asset_standin(const char *p, jar_entry *out)
     }
     return false;
 }
+static bool jar_ensure_open_locked(const char *apk)
+{
+    if (strcmp(g_jar_apk, apk) != 0) {
+        if (g_jar_apk[0]) tl_zip_close(&g_jar_zip);
+        g_jar_apk[0] = 0;
+        char err[160];
+        if (tl_zip_open(&g_jar_zip, apk, err, sizeof(err))) snprintf(g_jar_apk, sizeof(g_jar_apk), "%s", apk);
+    }
+    return g_jar_apk[0] != 0;
+}
+
 static bool jar_lookup(const char *p, jar_entry *out)
 {
     if (p && p[0] == '/' && (lib_standin(p, out) || air_asset_standin(p, out))) return true;
@@ -493,13 +504,7 @@ static bool jar_lookup(const char *p, jar_entry *out)
     out->apk[n] = 0;
     snprintf(out->entry, sizeof(out->entry), "%s", bang + 2);
     pthread_mutex_lock(&g_jar_lock);
-    if (strcmp(g_jar_apk, out->apk) != 0) {
-        if (g_jar_apk[0]) tl_zip_close(&g_jar_zip);
-        g_jar_apk[0] = 0;
-        char err[160];
-        if (tl_zip_open(&g_jar_zip, out->apk, err, sizeof(err))) snprintf(g_jar_apk, sizeof(g_jar_apk), "%s", out->apk);
-    }
-    const tl_zip_entry *e = g_jar_apk[0] ? tl_zip_find(&g_jar_zip, out->entry) : NULL;
+    const tl_zip_entry *e = jar_ensure_open_locked(out->apk) ? tl_zip_find(&g_jar_zip, out->entry) : NULL;
     uint64_t data;
     if (e && tl_zip_data_offset(&g_jar_zip, e, &data)) {
         out->found = true; out->off = data; out->size = e->usize; out->method = e->method;
@@ -529,7 +534,7 @@ static const char *jar_inflated(const jar_entry *j, char *buf, size_t n)
     struct stat st;
     if (stat(buf, &st) == 0 && (uint64_t)st.st_size == j->size) return buf;
     pthread_mutex_lock(&g_jar_lock);
-    const tl_zip_entry *e = tl_zip_find(&g_jar_zip, j->entry);
+    const tl_zip_entry *e = jar_ensure_open_locked(j->apk) ? tl_zip_find(&g_jar_zip, j->entry) : NULL;
     const uint8_t *data = NULL; size_t len = 0; bool owned = false; char err[160];
     bool ok = e && tl_zip_data(&g_jar_zip, e, 1u << 30, &data, &len, &owned, err, sizeof(err));
     pthread_mutex_unlock(&g_jar_lock);
@@ -1119,7 +1124,7 @@ static int b_open(const char *path, int flags, unsigned mode)
     }
     char buf[1024]; static __thread char content[32768];
     jar_entry jar;
-    if (jar_lookup(path, &jar)) {
+    if (((flags & 3) == 0 || (path && strstr(path, "jar:file:"))) && jar_lookup(path, &jar)) {
         if (!jar.found || jar.dir || (flags & 3) != 0) { tl_set_guest_errno(jar.dir ? 21 : 2); ftrace_open_jar(path, -1); return -1; }
         int fd;
         if (jar.method == 0) {
@@ -1704,6 +1709,7 @@ static guest_dir *jar_opendir(const char *p)
     if (!g) return NULL;
     size_t cap = 0, len = strlen(j.entry);
     pthread_mutex_lock(&g_jar_lock);
+    if (!jar_ensure_open_locked(j.apk)) { pthread_mutex_unlock(&g_jar_lock); b_closedir(g); tl_set_guest_errno(2); return NULL; }
     for (size_t i = 0; i < g_jar_zip.count; i++) {
         const char *name = g_jar_zip.entries[i].name;
         if (strncmp(name, j.entry, len) || name[len] != '/' || !name[len + 1]) continue;
@@ -1729,8 +1735,15 @@ static void *b_opendir(const char *p)
     if (!g) return NULL;
     char b[1024];
     TL_ERRNO_BEGIN(); g->dir = opendir(tl_path_resolve(p, b, sizeof(b))); int e = errno; TL_ERRNO_END();
-    ftrace("opendir", p, g->dir ? 0 : -1, e);
-    if (!g->dir) { b_closedir(g); return NULL; }
+    if (!g->dir) {
+        b_closedir(g);
+        guest_dir *jd = jar_opendir(p);
+        if (jd) { ftrace("opendir", p, 0, 0); return jd; }
+        tl_set_guest_errno(e);
+        ftrace("opendir", p, -1, e);
+        return NULL;
+    }
+    ftrace("opendir", p, 0, e);
     return g;
 }
 static void *b_fdopendir(int fd)
