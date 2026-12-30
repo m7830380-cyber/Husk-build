@@ -1,0 +1,12 @@
+name: Probe macOS arm64 Runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 2
+    steps:
+      - name: Acquired
+        run: echo "macos-15 arm64 runner acquired"

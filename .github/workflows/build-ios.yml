@@ -13,15 +13,52 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  select-runner:
+    name: Select macOS runner
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - name: Probe macos-15 (arm64) for 60s, fallback to macos-15-intel
+        id: pick
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUNNER="macos-15-intel"
+          BEFORE="$(gh run list -R "$GITHUB_REPOSITORY" -w probe-arm64.yml --limit 1 --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)"
+          if gh workflow run probe-arm64.yml -R "$GITHUB_REPOSITORY" --ref main >/dev/null 2>&1; then
+            PROBE_ID=""
+            for i in $(seq 1 12); do
+              sleep 5
+              CUR="$(gh run list -R "$GITHUB_REPOSITORY" -w probe-arm64.yml --limit 1 --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)"
+              if [ -n "$CUR" ] && [ "$CUR" != "0" ] && [ "$CUR" != "$BEFORE" ]; then
+                PROBE_ID="$CUR"
+                ST="$(gh run view "$PROBE_ID" -R "$GITHUB_REPOSITORY" --json status -q '.status' 2>/dev/null || echo queued)"
+                echo "Probe $PROBE_ID status: $ST"
+                if [ "$ST" = "in_progress" ] || [ "$ST" = "completed" ]; then
+                  RUNNER="macos-15"
+                  break
+                fi
+              fi
+            done
+            if [ "$RUNNER" != "macos-15" ] && [ -n "$PROBE_ID" ]; then
+              gh run cancel "$PROBE_ID" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || true
+            fi
+          fi
+          echo "Selected runner: $RUNNER"
+          echo "runner=$RUNNER" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build Husk IPA
-    runs-on: macos-15-intel
+    needs: select-runner
+    runs-on: ${{ needs.select-runner.outputs.runner }}
     timeout-minutes: 60
 
     steps:
@@ -51,6 +88,9 @@ jobs:
             curl -fL --retry 3 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
             unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
             sudo cp /tmp/xcodegen/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+            sudo mkdir -p /usr/local/share
+            sudo rm -rf /usr/local/share/xcodegen
+            sudo cp -R /tmp/xcodegen/xcodegen/share/xcodegen /usr/local/share/xcodegen
             rm -rf /tmp/xcodegen.zip /tmp/xcodegen
           fi
           xcodegen --version
