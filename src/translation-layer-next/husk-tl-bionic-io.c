@@ -462,8 +462,33 @@ static bool air_asset_standin(const char *p, jar_entry *out)
     else return false;
     char realbuf[1024];
     if (access(tl_path_resolve(p, realbuf, sizeof(realbuf)), F_OK) == 0) return false;
+    /* Normalize rel: collapse //, skip '.', pop '..' without escaping assets/. */
+    char norm[1024];
+    size_t nlen = 0;
+    const char *s = rel;
+    while (*s) {
+        while (*s == '/') s++;
+        if (!*s) break;
+        const char *seg = s;
+        while (*s && *s != '/') s++;
+        size_t slen = (size_t)(s - seg);
+        if (slen == 1 && seg[0] == '.') continue;
+        if (slen == 2 && seg[0] == '.' && seg[1] == '.') {
+            if (nlen == 0) return false;
+            while (nlen > 0 && norm[nlen - 1] != '/') nlen--;
+            if (nlen > 0 && norm[nlen - 1] == '/') nlen--;
+            norm[nlen] = 0;
+            continue;
+        }
+        if (nlen + (nlen ? 1 : 0) + slen + 1 >= sizeof(norm)) return false;
+        if (nlen) norm[nlen++] = '/';
+        memcpy(norm + nlen, seg, slen);
+        nlen += slen;
+        norm[nlen] = 0;
+    }
+    norm[nlen] = 0;
     char entry[1024];
-    if (*rel) snprintf(entry, sizeof(entry), "assets/%s", rel);
+    if (nlen) snprintf(entry, sizeof(entry), "assets/%s", norm);
     else snprintf(entry, sizeof(entry), "assets");
     for (int i = 0;; i++) {
         const char *apk = tl_ld_apk_path(i);
@@ -1125,7 +1150,13 @@ static int b_open(const char *path, int flags, unsigned mode)
     char buf[1024]; static __thread char content[32768];
     jar_entry jar;
     if (((flags & 3) == 0 || (path && strstr(path, "jar:file:"))) && jar_lookup(path, &jar)) {
-        if (!jar.found || jar.dir || (flags & 3) != 0) { tl_set_guest_errno(jar.dir ? 21 : 2); ftrace_open_jar(path, -1); return -1; }
+        if (!jar.found || jar.dir || (flags & 3) != 0) {
+            int je = jar.dir ? 21 : 2;
+            tl_set_guest_errno(je);
+            tl_diag_record("open(jar)", path, je);
+            ftrace_open_jar(path, -1);
+            return -1;
+        }
         int fd;
         if (jar.method == 0) {
             TL_ERRNO_BEGIN(); fd = open(jar.apk, O_RDONLY); TL_ERRNO_END();
@@ -1134,6 +1165,10 @@ static int b_open(const char *path, int flags, unsigned mode)
             char inflated[1200];
             const char *real = jar_inflated(&jar, inflated, sizeof(inflated));
             TL_ERRNO_BEGIN(); fd = real ? open(real, O_RDONLY) : -1; TL_ERRNO_END();
+        }
+        if (path && strstr(path, "/cache/app/")) {
+            static _Atomic int air_open_hits;
+            if (air_open_hits++ < 24) tl_log_line("air: open(%s) -> fd=%d method=%u size=%llu", path, fd, jar.method, (unsigned long long)jar.size);
         }
         ftrace_open_jar(path, fd);
         return fd;
@@ -1309,7 +1344,9 @@ static int b_mkdir(const char *p, unsigned mode)
         }
     }
     int r = mkdir(res, (mode_t)mode);
+    int e = errno;
     TL_ERRNO_END();
+    if (r != 0 && e != EEXIST) tl_diag_record("mkdir", p, e);
     return r;
 }
 /* FIFOs (Realm signals between its threads through one in its .realm.temp folder); other device nodes are refused, as for an app */
@@ -1333,7 +1370,7 @@ static void ftrace(const char *what, const char *path, int r, int e)
     if (tr < 0) tr = getenv("TL_FILE_TRACE") ? atoi(getenv("TL_FILE_TRACE")) : 0;
     if (tr) tl_log_line("file: %s(%s) -> %d%s", what, path ? path : "(null)", r, r < 0 ? (e == ENOENT ? " ENOENT" : " error") : "");
 }
-static int b_access(const char *p, int m) { char b[1024]; jar_entry jar; if (jar_lookup(p, &jar)) { if (!jar.found) { tl_set_guest_errno(2); return -1; } if (m & 2) { tl_set_guest_errno(13); return -1; } return 0; } if (vfile_find(p)) { if (m & 2) { tl_set_guest_errno(13); return -1; } return 0; }
+static int b_access(const char *p, int m) { char b[1024]; jar_entry jar; if (jar_lookup(p, &jar)) { if (!jar.found) { tl_set_guest_errno(2); tl_diag_record("access(jar)", p, 2); return -1; } if (m & 2) { tl_set_guest_errno(13); return -1; } return 0; } if (vfile_find(p)) { if (m & 2) { tl_set_guest_errno(13); return -1; } return 0; }
     /* the made-up /proc files exist, as b_stat says (Mono's runtime exits with "Mono requires /proc to be mounted" without /proc/self/maps) */
     if (p && (!strncmp(p, "/proc/", 6) || !strncmp(p, "/sys/", 5))) { static __thread char c[65536]; if (strstr(p, "/auxv") || synth_content(p, c, sizeof(c))) { if (m & 2) { tl_set_guest_errno(13); return -1; } return 0; } } TL_ERRNO_BEGIN(); int r = access(tl_path_resolve(p, b, sizeof(b)), m); int e = errno; TL_ERRNO_END(); ftrace("access", p, r, e); if (r != 0) tl_diag_record("access", p, e); return r; }
 static int b_chmod(const char *p, unsigned m) { char b[1024]; TL_ERRNO_BEGIN(); int r = chmod(tl_path_resolve(p, b, sizeof(b)), (mode_t)m); TL_ERRNO_END(); return r; }
@@ -1372,12 +1409,26 @@ static long b_readlink(const char *p, char *buf, size_t n)
 }
 static char *b_realpath(const char *p, char *out)
 {
+    jar_entry jar;
+    if (p && jar_lookup(p, &jar) && jar.found) {
+        if (strstr(p, "/cache/app/")) {
+            static _Atomic int air_rp_hits;
+            if (air_rp_hits++ < 16) tl_log_line("air: realpath(%s) -> virtual", p);
+        }
+        if (out) {
+            strncpy(out, p, PATH_MAX - 1);
+            out[PATH_MAX - 1] = 0;
+            return out;
+        }
+        return strdup(p);
+    }
     char b[1024];
     TL_ERRNO_BEGIN();
     const char *resolved = tl_path_resolve(p, b, sizeof(b));
     char *r = realpath(resolved, out);
+    int e = errno;
     TL_ERRNO_END();
-    if (!r) return NULL;
+    if (!r) { tl_diag_record("realpath", p, e); return NULL; }
 
     /* If the input path was an Android guest path (/data/data, /data/user/0, etc.),
      * record the guest package if specified. */
@@ -1499,7 +1550,7 @@ static int b_stat(const char *p, guest_stat *g)
     jar_entry jar;
     if (jar_lookup(p, &jar)) {
         ftrace("stat", p, jar.found ? 0 : -1, jar.found ? 0 : ENOENT);
-        if (!jar.found || stat(jar.apk, &s) != 0) { tl_set_guest_errno(2); return -1; }
+        if (!jar.found || stat(jar.apk, &s) != 0) { tl_set_guest_errno(2); tl_diag_record("stat(jar)", p, 2); return -1; }
         fill_stat(g, &s);
         if (jar.dir) { g->st_mode = S_IFDIR | 0555; g->st_size = 4096; g->st_blocks = 8; }
         else { g->st_size = (int64_t)jar.size; g->st_mode = S_IFREG | 0444; g->st_blocks = (int64_t)((jar.size + 511) / 512); }
@@ -1528,6 +1579,10 @@ int tl_bionic_open_virtual_ro(const char *path)
     char inflated[1200];
     const char *real = jar_inflated(&jar, inflated, sizeof(inflated));
     TL_ERRNO_BEGIN(); int fd = real ? open(real, O_RDONLY) : -1; TL_ERRNO_END();
+    if (path && strstr(path, "/cache/app/")) {
+        static _Atomic int air_fopen_hits;
+        if (air_fopen_hits++ < 24) tl_log_line("air: fopen(%s) -> fd=%d size=%llu", path, fd, (unsigned long long)jar.size);
+    }
     return fd;
 }
 static int b_lstat(const char *p, guest_stat *g)
@@ -1541,7 +1596,8 @@ static int b_lstat(const char *p, guest_stat *g)
         g->st_mode = S_IFLNK | 0777; g->st_nlink = 1; g->st_size = 25;
         return 0;
     }
-    TL_ERRNO_BEGIN(); int r = lstat(tl_path_resolve(p, b, sizeof(b)), &s); TL_ERRNO_END();
+    TL_ERRNO_BEGIN(); int r = lstat(tl_path_resolve(p, b, sizeof(b)), &s); int e = errno; TL_ERRNO_END();
+    if (r != 0) tl_diag_record("lstat", p, e);
     if (r == 0) fill_stat(g, &s);
     return r;
 }
@@ -1568,7 +1624,10 @@ typedef struct { int64_t f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, 
 static int b_statfs(const char *p, guest_statfs *g)
 {
     char b[1024]; struct statfs s;
-    TL_ERRNO_BEGIN(); int r = statfs(tl_path_resolve(p, b, sizeof(b)), &s); TL_ERRNO_END();
+    jar_entry jar;
+    const char *target = (jar_lookup(p, &jar) && jar.found) ? tl_data_dir() : tl_path_resolve(p, b, sizeof(b));
+    TL_ERRNO_BEGIN(); int r = statfs(target, &s); int e = errno; TL_ERRNO_END();
+    if (r != 0) tl_diag_record("statfs", p, e);
     if (r == 0) {
         memset(g, 0, sizeof(*g));
         g->f_type = 0xEF53; g->f_bsize = s.f_bsize; g->f_blocks = s.f_blocks; g->f_bfree = s.f_bfree;
@@ -1740,6 +1799,7 @@ static void *b_opendir(const char *p)
         guest_dir *jd = jar_opendir(p);
         if (jd) { ftrace("opendir", p, 0, 0); return jd; }
         tl_set_guest_errno(e);
+        tl_diag_record("opendir", p, e);
         ftrace("opendir", p, -1, e);
         return NULL;
     }
@@ -2364,7 +2424,12 @@ static void *b_mmap(void *addr, size_t len, int prot, int flags, int fd, long of
         }
         if (refuse) errno = ENOMEM;
     }
-    bool shifted = !(flags & 0x20) && fd >= 0 && (off & (getpagesize() - 1)) != 0 && (off & 4095) == 0;
+    bool is_vfd = !(flags & 0x20) && vfd_is(fd);
+    if (is_vfd) {
+        if (off < 0 || (uint64_t)off > g_vfd[fd].size) { errno = EINVAL; refuse = true; }
+        else off += (long)g_vfd[fd].off;
+    }
+    bool shifted = !(flags & 0x20) && fd >= 0 && (off & (getpagesize() - 1)) != 0 && (is_vfd || (off & 4095) == 0);
     if ((flags & 0x10) && addr && tl_ld_covers(addr, len)) {
         tl_note_once("mmap(MAP_FIXED) over a loaded library: refused");
         errno = ENOMEM;
