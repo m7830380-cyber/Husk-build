@@ -184,7 +184,8 @@ typedef struct {
 
 static void root_vec_emit(jobj *o, void *ctx)
 {
-    if (!o || o->kind == TL_K_CLASS) return;
+    uintptr_t u = (uintptr_t)o;
+    if (u < 0x10000 || (u & 7) != 0) return;
     root_vec *rv = (root_vec *)ctx;
     if (rv->n == rv->cap) {
         size_t nc = rv->cap ? rv->cap * 2 : 4096;
