@@ -694,6 +694,7 @@ static jo jni_FindClass(void *env, const char *name)
         if (c->dvm || framework) { c->missing = false; return c->mirror; }
         c->missing = true;
         if (!known) tl_log_line("jni: FindClass(%s) -> NoClassDefFoundError", name);
+        tl_diag_record("jni_FindClass", name, 2);
         char msg[200]; snprintf(msg, sizeof(msg), "%s", name);
         tl_jni_throw("java/lang/NoClassDefFoundError", msg);
         return NULL;
@@ -703,6 +704,7 @@ static jo jni_FindClass(void *env, const char *name)
         return tl_jni_class(name)->mirror;
     }
     TRACE("jni: FindClass(%s) -> NoClassDefFoundError", name);
+    tl_diag_record("jni_FindClass", name, 2);
     char msg[200]; snprintf(msg, sizeof(msg), "%s", name);
     tl_jni_throw("java/lang/NoClassDefFoundError", msg);
     return NULL;
@@ -791,6 +793,7 @@ static void *jni_GetMethodID_impl(jo cls, const char *name, const char *sig, boo
           m->fn ? "implemented" : m->exists ? "exists, not implemented" : "NOT FOUND");
     if (!m->exists) {
         char msg[300]; snprintf(msg, sizeof(msg), "no %smethod \"%s\" %s in class L%s;", is_static ? "static " : "", name, sig, cls->klass.jc->name);
+        tl_diag_record("jni_GetMethodID", msg, 2);
         tl_jni_throw("java/lang/NoSuchMethodError", msg);
         return NULL;
     }
@@ -882,7 +885,7 @@ static void *jni_GetFieldID_impl(jo cls, const char *name, const char *sig, bool
     bool mismatch = dex_field_real_sig(cls->klass.jc, name, real, sizeof(real)) && strcmp(real, sig) != 0;
     tl_jfield *f = mismatch ? NULL : lookup_field(cls->klass.jc, name, sig, is_static, false);
     TRACE("jni: Get%sFieldID(%s, %s %s) -> %s", is_static ? "Static" : "", cls->klass.jc->name, name, sig, f ? "ok" : "NOT FOUND");
-    if (!f) { char msg[300]; snprintf(msg, sizeof(msg), "no field \"%s\" %s", name, sig); tl_jni_throw("java/lang/NoSuchFieldError", msg); }
+    if (!f) { char msg[300]; snprintf(msg, sizeof(msg), "no field \"%s\" %s in L%s;", name, sig, cls->klass.jc->name); tl_diag_record("jni_GetFieldID", msg, 2); tl_jni_throw("java/lang/NoSuchFieldError", msg); }
     return f;
 }
 static void *jni_GetFieldID(void *env, jo cls, const char *n, const char *s) { (void)env; return jni_GetFieldID_impl(cls, n, s, false); }

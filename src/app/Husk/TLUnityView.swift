@@ -367,7 +367,10 @@ final class TLUnityUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         let mvk = Bundle.main.privateFrameworksPath.map { $0 + "/MoltenVK.framework/MoltenVK" } ?? ""
         husk_ue4_set_vulkan(renderer == .vulkan ? mvk : "")
         // OpenGL ES 3.1 from ANGLE (experimental), read by the GL layer when the game makes its context
-        if TLAppSettings.load(appID).gles31 && renderer != .zink { setenv("TL_GL_ES31", "1", 1) } else { unsetenv("TL_GL_ES31") }
+        let appSettings = TLAppSettings.load(appID)
+        if appSettings.gles31 && renderer != .zink { setenv("TL_GL_ES31", "1", 1) } else { unsetenv("TL_GL_ES31") }
+        setenv("TL_SWAP", appSettings.swapFile ? "1" : "0", 1)
+        setenv("TL_SWAP_THRESHOLD", String(appSettings.swapThreshold.rawValue), 1)
         HuskLog.log("tl", "native: renderer \(renderer.title) (game settings)")
         let started: Bool
         switch engine {

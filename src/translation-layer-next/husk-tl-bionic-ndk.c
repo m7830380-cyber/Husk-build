@@ -560,6 +560,7 @@ static void *b_AAssetManager_openDir(void *mgr, const char *dir)
             d->names[d->n++] = strdup(name + pl);
         }
     }
+    if (d->n == 0) tl_diag_record("AAssetManager_openDir(empty)", dir, 0);
     return d;
 }
 static const char *b_AAssetDir_getNextFileName(tl_assetdir *d) { return d && d->pos < d->n ? d->names[d->pos++] : NULL; }

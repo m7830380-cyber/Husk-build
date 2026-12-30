@@ -33,6 +33,7 @@ static uint64_t g_swap_used;
 static uint64_t g_swap_budget = 2048ull << 20; /* 2 GiB cap */
 static size_t g_swap_thresh = 2u << 20;        /* 2 MiB minimum */
 static bool g_swap_on = true;
+static bool g_swap_dir_ok;
 static char g_swap_dir[1024];
 static _Atomic uint64_t g_swap_seq;
 
@@ -50,18 +51,23 @@ static void swap_cleanup_old(const char *dir)
     closedir(d);
 }
 
+static void swap_refresh_env(void)
+{
+    if (!g_swap_dir_ok) { g_swap_on = false; return; }
+    const char *env = getenv("TL_SWAP");
+    g_swap_on = !(env && !strcmp(env, "0"));
+    const char *th = getenv("TL_SWAP_THRESHOLD");
+    g_swap_thresh = (th && atoll(th) > 0) ? (size_t)atoll(th) : (2u << 20);
+}
+
 static void swap_init_once(void)
 {
-    const char *env = getenv("TL_SWAP");
-    if (env && !strcmp(env, "0")) { g_swap_on = false; return; }
-    const char *th = getenv("TL_SWAP_THRESHOLD");
-    if (th && atoi(th) > 0) g_swap_thresh = (size_t)atoi(th);
     const char *mb = getenv("TL_SWAP_MAX_MIB");
     if (mb && atoll(mb) > 0) g_swap_budget = (uint64_t)atoll(mb) << 20;
 
     const char *base = getenv("TMPDIR");
     if (!base || !*base) base = tl_data_dir();
-    if (!base || !*base) { g_swap_on = false; return; }
+    if (!base || !*base) return;
 
     snprintf(g_swap_dir, sizeof(g_swap_dir), "%s/husk-swap", base);
     mkdir(g_swap_dir, 0755);
@@ -73,7 +79,8 @@ static void swap_init_once(void)
         uint64_t half = avail / 2;
         if (half < g_swap_budget) g_swap_budget = half;
     }
-    if (g_swap_budget < (32ull << 20)) g_swap_on = false;
+    g_swap_dir_ok = g_swap_budget >= (32ull << 20);
+    swap_refresh_env();
     tl_log_line("swap: %s (dir=%s, thresh=%zu KiB, budget=%llu MiB)",
                 g_swap_on ? "enabled" : "disabled", g_swap_dir,
                 g_swap_thresh >> 10, (unsigned long long)(g_swap_budget >> 20));
@@ -82,12 +89,14 @@ static void swap_init_once(void)
 bool tl_swap_enabled(void)
 {
     pthread_once(&g_swap_once, swap_init_once);
+    swap_refresh_env();
     return g_swap_on;
 }
 
 size_t tl_swap_threshold(void)
 {
     pthread_once(&g_swap_once, swap_init_once);
+    swap_refresh_env();
     return g_swap_thresh;
 }
 
@@ -178,7 +187,7 @@ uint64_t tl_swap_used_bytes(void)
 
 /* ----------------------------------------------------------- failure diag */
 
-#define DIAG_CAP 48
+#define DIAG_CAP 64
 typedef struct {
     char line[192];
 } diag_slot;

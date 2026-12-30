@@ -94,6 +94,31 @@ struct TLAppSettings: Codable, Equatable {
         }
     }
 
+    /// Minimum allocation size (in bytes) placed into the userspace swap file on disk.
+    enum SwapThreshold: Int, Codable, CaseIterable, Identifiable {
+        case kb256 = 262144
+        case kb512 = 524288
+        case mb1 = 1048576
+        case mb2 = 2097152
+        case mb4 = 4194304
+        case mb8 = 8388608
+        case mb16 = 16777216
+        case mb32 = 33554432
+        var id: Int { rawValue }
+        var title: String {
+            switch self {
+            case .kb256: return "256 KB"
+            case .kb512: return "512 KB"
+            case .mb1: return "1 MB"
+            case .mb2: return "2 MB (Default)"
+            case .mb4: return "4 MB"
+            case .mb8: return "8 MB"
+            case .mb16: return "16 MB"
+            case .mb32: return "32 MB"
+            }
+        }
+    }
+
     var orientation: Orientation = .auto
     var renderer: Renderer = .vulkan
     /// Experimental: OpenGL ES 3.1 from ANGLE itself instead of 3.0 with Husk's 3.1 stand-in, for games whose 3.1 shaders the stand-in
@@ -116,6 +141,9 @@ struct TLAppSettings: Codable, Equatable {
     var geode = false
     /// Java apps that draw in their own window (Ren'Py games): each frame is shown before the next is drawn.
     var frameSync = false
+    /// Userspace swap file backing for large anonymous/array allocations.
+    var swapFile = true
+    var swapThreshold: SwapThreshold = .mb2
 
     init() {}
 
@@ -136,6 +164,8 @@ struct TLAppSettings: Codable, Equatable {
         window = try c.decodeIfPresent(WindowMode.self, forKey: .window) ?? .auto
         renderer = try c.decodeIfPresent(Renderer.self, forKey: .renderer) ?? .vulkan
         gles31 = try c.decodeIfPresent(Bool.self, forKey: .gles31) ?? false
+        swapFile = try c.decodeIfPresent(Bool.self, forKey: .swapFile) ?? true
+        swapThreshold = try c.decodeIfPresent(SwapThreshold.self, forKey: .swapThreshold) ?? .mb2
     }
 
     private static func url(_ id: String) -> URL {
@@ -257,6 +287,21 @@ struct TLAppSettingsView: View {
                 Text("Graphics")
             } footer: {
                 Text(graphicsFooter)
+            }
+
+            Section {
+                Toggle("Swap file", isOn: $settings.swapFile)
+                if settings.swapFile {
+                    Picker("Minimum allocation size", selection: $settings.swapThreshold) {
+                        ForEach(TLAppSettings.SwapThreshold.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+            } header: {
+                Text("Memory")
+            } footer: {
+                Text("Backs large allocations with a temporary swap file on disk so iOS can page them out instead of killing the game "
+                   + "for memory. Smaller sizes move more memory to disk; larger sizes keep more in RAM. Applies the next time the "
+                   + "game starts.")
             }
 
             Section {
