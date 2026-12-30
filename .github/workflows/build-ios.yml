@@ -47,7 +47,13 @@ jobs:
 
       - name: Install build tools
         run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen ldid
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -fL --retry 3 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+            sudo cp /tmp/xcodegen/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+            rm -rf /tmp/xcodegen.zip /tmp/xcodegen
+          fi
+          xcodegen --version
           chmod +x scripts/*.sh src/java-framework/build.sh
 
       - name: Cache prebuilts
