@@ -253,6 +253,7 @@ void tl_ld_reset_session(void)
 }
 
 const tl_zip *tl_ld_apk_at(int i) { return (i >= 0 && i < G.napks) ? &G.apks[i] : NULL; }
+const char *tl_ld_apk_path(int i) { return (i >= 0 && i < G.napks) ? g_apk_paths[i] : NULL; }
 
 static const char *const k_lib_dirs[] = { "lib/arm64-v8a/", "lib/armeabi-v7a/", "lib/armeabi/" };
 

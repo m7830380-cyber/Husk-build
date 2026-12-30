@@ -447,9 +447,36 @@ static bool lib_standin(const char *p, jar_entry *out)
     char jar[1400]; snprintf(jar, sizeof(jar), "jar:file://%s!/lib/arm64-v8a/%s", apk, name);
     return jar_lookup(jar, out) && out->found;
 }
+/* Adobe AIR's libCore.so looks for unpacked assets under <cache>/app/<uuid>/assets/... on disk.
+ * When a path under /cache/app/<uuid>/assets[/...] does not exist on disk, serve it from the APK's assets/. */
+static bool air_asset_standin(const char *p, jar_entry *out)
+{
+    const char *ca = strstr(p, "/cache/app/");
+    if (!ca) return false;
+    const char *uuid = ca + 11;
+    const char *slash = strchr(uuid, '/');
+    if (!slash || slash == uuid) return false;
+    const char *rel = NULL;
+    if (!strcmp(slash, "/assets")) rel = "";
+    else if (!strncmp(slash, "/assets/", 8)) rel = slash + 8;
+    else return false;
+    char realbuf[1024];
+    if (access(tl_path_resolve(p, realbuf, sizeof(realbuf)), F_OK) == 0) return false;
+    char entry[1024];
+    if (*rel) snprintf(entry, sizeof(entry), "assets/%s", rel);
+    else snprintf(entry, sizeof(entry), "assets");
+    for (int i = 0;; i++) {
+        const char *apk = tl_ld_apk_path(i);
+        if (!apk) break;
+        char jar[1600];
+        snprintf(jar, sizeof(jar), "jar:file://%s!/%s", apk, entry);
+        if (jar_lookup(jar, out) && out->found) return true;
+    }
+    return false;
+}
 static bool jar_lookup(const char *p, jar_entry *out)
 {
-    if (p && p[0] == '/' && lib_standin(p, out)) return true;
+    if (p && p[0] == '/' && (lib_standin(p, out) || air_asset_standin(p, out))) return true;
     memset(out, 0, sizeof(*out));
     const char *q = p ? strstr(p, "jar:file:") : NULL;
     if (!q) return false;
@@ -1489,10 +1516,20 @@ static int b_stat(const char *p, guest_stat *g)
     if (r == 0) fill_stat(g, &s);
     return r;
 }
+int tl_bionic_open_virtual_ro(const char *path)
+{
+    jar_entry jar;
+    if (!jar_lookup(path, &jar) || !jar.found || jar.dir) return -1;
+    char inflated[1200];
+    const char *real = jar_inflated(&jar, inflated, sizeof(inflated));
+    TL_ERRNO_BEGIN(); int fd = real ? open(real, O_RDONLY) : -1; TL_ERRNO_END();
+    return fd;
+}
 static int b_lstat(const char *p, guest_stat *g)
 {
     char b[1024]; struct stat s;
-    if (p && strstr(p, "jar:file:")) return b_stat(p, g);
+    jar_entry jar;
+    if (jar_lookup(p, &jar)) return b_stat(p, g);
     /* /proc/self/exe is a link (to app_process64, as readlink says): Dart finds its own executable through it, and its code assumes a link */
     if (is_proc_exe(p)) {
         memset(g, 0, sizeof(*g));

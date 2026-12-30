@@ -191,7 +191,7 @@ jobs:
           path: |
             build/ios-arm64/lib/libhusk_rppairing.a
             src/app/Husk/Resources/legal/LICENSES-rppairing-crates.txt
-          key: rppairing-${{ hashFiles('scripts/build_rppairing_ios.sh', 'src/rppairing-ios/**') }}
+          key: rppairing-${{ hashFiles('scripts/build_rppairing_ios.sh', 'src/rppairing-ios/Cargo.toml', 'src/rppairing-ios/Cargo.lock', 'src/rppairing-ios/notices.py', 'src/rppairing-ios/src/**') }}
 
       - name: Build rppairing
         if: steps.cache-rppairing.outputs.cache-hit != 'true'
@@ -205,7 +205,7 @@ jobs:
           path: |
             build/ios-arm64/lib/libhusk_rppairing.a
             src/app/Husk/Resources/legal/LICENSES-rppairing-crates.txt
-          key: rppairing-${{ hashFiles('scripts/build_rppairing_ios.sh', 'src/rppairing-ios/**') }}
+          key: rppairing-${{ hashFiles('scripts/build_rppairing_ios.sh', 'src/rppairing-ios/Cargo.toml', 'src/rppairing-ios/Cargo.lock', 'src/rppairing-ios/notices.py', 'src/rppairing-ios/src/**') }}
 
       - name: Restore Java framework cache
         id: cache-java-framework
