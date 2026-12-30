@@ -120,6 +120,27 @@ static void on_fatal(int sig, siginfo_t *info, void *uctx)
     tl_log_line("=== FATAL signal %d on thread '%s': fault address %p (%s)", sig, tn, info->si_addr, c);
     tl_log_line("    pc %s", a);
     tl_log_line("    lr %s", b);
+    {
+        uintptr_t pc = (uintptr_t)uc->uc_mcontext->__ss.__pc;
+        uint32_t code[16];
+        vm_size_t got = 0;
+        if ((pc & 3) == 0 && pc > 0x100000000ull
+            && vm_read_overwrite(mach_task_self(), (vm_address_t)(pc - 32), sizeof(code), (vm_address_t)code, &got) == KERN_SUCCESS && got == sizeof(code)) {
+            tl_log_line("    code@pc-32: %08x %08x %08x %08x | %08x %08x %08x %08x | >%08x< %08x %08x %08x | %08x %08x %08x %08x",
+                        code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7],
+                        code[8], code[9], code[10], code[11], code[12], code[13], code[14], code[15]);
+            for (int k = 8; k < 16; k++) {
+                if ((code[k] & 0xFC000000u) == 0x14000000u) {
+                    int32_t imm26 = (int32_t)(code[k] << 6) >> 6;
+                    uintptr_t tgt = (pc - 32 + (uintptr_t)k * 4) + (uintptr_t)((int64_t)imm26 * 4);
+                    char tw[200];
+                    where(tw, sizeof(tw), tgt);
+                    tl_log_line("    stub-branch[%d] -> %s", k - 8, tw);
+                    break;
+                }
+            }
+        }
+    }
     uintptr_t fp = uc->uc_mcontext->__ss.__fp;
     for (int i = 0; i < 12 && fp && (fp & 7) == 0 && fp > 0x100000000ull; i++) {
         uintptr_t *f = (uintptr_t *)fp;

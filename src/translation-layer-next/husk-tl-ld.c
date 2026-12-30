@@ -1371,7 +1371,7 @@ static int x18_rewrite(tl_lib *L, uint32_t *site_rw, const uint8_t *pc)
     bool known;
     if (!a64_uses_gpr(insn, 18, &known)) return X18_NONE;
     if (!known) {
-        if (G.verbosity >= 2) tl_log_line("ld: %s: unrecognised instruction %08x at +%#llx looks like it uses x18", L->name, insn, (unsigned long long)(pc - L->rx));
+        if (L->n_x18_failed < 16 || G.verbosity >= 2) tl_log_line("ld: %s: unrecognised instruction %08x at +%#llx looks like it uses x18", L->name, insn, (unsigned long long)(pc - L->rx));
         return X18_FAILED;
     }
     if (g_vx18_off < 0) return X18_FAILED;
@@ -1427,11 +1427,18 @@ static int x18_rewrite(tl_lib *L, uint32_t *site_rw, const uint8_t *pc)
         EMIT(e_str0(S, T));
         EMIT(e_ldur(T, -8)); EMIT(e_ldur(S, -16));
         EMIT_B(back);
-    } else if ((insn & 0xFFFFFC1Fu) == 0xD61F0000u) {                       /* br x18 */
+    } else if ((insn & 0xFFFFFC1Fu) == 0xD61F0000u || (insn & 0xFFFFFC1Fu) == 0xD65F0000u) {   /* br x18, ret x18 */
         EMIT(e_stur(16, -16));
         EMIT_SLOT_ADDR(17, 16);
         EMIT(e_ldr0(17, 17));
         EMIT(e_ldur(16, -16));
+        EMIT((insn & 0xFFFFFC1Fu) | (17u << 5));
+    } else if ((insn & 0xFFFFFC1Fu) == 0xD63F0000u) {                       /* blr x18 */
+        if (!e_adrp_ok(rx + 24, back)) return X18_FAILED;
+        EMIT_SLOT_ADDR(17, 16);
+        EMIT(e_ldr0(17, 17));
+        EMIT(e_adrp(30, rx + n * 4, back));
+        EMIT(e_add_lo12(30, 30, back));
         EMIT(0xD61F0000u | (17u << 5));
     } else if ((insn & 0x7E000000u) == 0x34000000u || (insn & 0x7E000000u) == 0x36000000u) {   /* cbz, cbnz, tbz, tbnz */
         bool is_tb = (insn & 0x7E000000u) == 0x36000000u;
@@ -1597,7 +1604,11 @@ static void patch_image(tl_lib *L, size_t *n_tpidr, size_t *n_adrp, size_t *n_ad
                 if (G.verbosity >= 3) tl_log_line("ld: %s: x18 word %08x at +%#llx left alone", L->name, insn, (unsigned long long)(L->code[r].start + (uint64_t)i * 4));
             }
             if (xr == X18_DONE) { L->n_x18++; continue; }
-            if (xr == X18_FAILED) { L->n_x18_failed++; continue; }
+            if (xr == X18_FAILED) {
+                if (L->n_x18_failed < 16) tl_log_line("ld: %s: x18_rewrite failed for %08x at +%#llx", L->name, insn, (unsigned long long)(pc - L->rx));
+                L->n_x18_failed++;
+                continue;
+            }
             if ((insn & 0xFFFFFFE0u) == 0xD53B0020u) {            /* mrs Xt, ctr_el0: privileged for user code on Apple silicon */
                 /* The cache type register: the smallest cache lines the program may assume. Code that flushes the
                  * instruction cache (V8) reads it to step by line; 64 bytes is right for Apple's and safe for any. */

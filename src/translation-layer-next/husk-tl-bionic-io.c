@@ -1183,7 +1183,6 @@ static int b_open(const char *path, int flags, unsigned mode)
                     for (ssize_t i = 0; i < xn; i++) if (xml[i] == '\n' || xml[i] == '\r' || xml[i] == '\t') xml[i] = ' ';
                     tl_log_line("air: application.xml (%zd/%llu B): %s", xn, (unsigned long long)jar.size, xml);
                 }
-                tl_air_trace_start();
             }
         }
         ftrace_open_jar(path, fd);
