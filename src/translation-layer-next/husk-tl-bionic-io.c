@@ -403,6 +403,12 @@ bool tl_vfile_lookup(const char *path, char *host, size_t n, uint64_t *off, uint
     return true;
 }
 static bool vfd_is(int fd) { return fd >= 0 && fd < 4096 && g_vfd[fd].on; }
+static void vfd_dup(int oldfd, int newfd)
+{
+    if (newfd < 0 || newfd >= 4096) return;
+    if (vfd_is(oldfd)) g_vfd[newfd] = g_vfd[oldfd];
+    else g_vfd[newfd].on = false;
+}
 
 static void ftrace_open_jar(const char *path, int fd)
 {
@@ -1324,10 +1330,10 @@ static long b_lseek(int fd, long off, int whence)
     }
     TL_ERRNO_BEGIN(); long r = lseek(fd, off, whence); TL_ERRNO_END(); return r;
 }
-static int b_dup(int fd) { TL_ERRNO_BEGIN(); int r = dup(fd); TL_ERRNO_END(); return r; }
+static int b_dup(int fd) { TL_ERRNO_BEGIN(); int r = dup(fd); if (r >= 0) vfd_dup(fd, r); TL_ERRNO_END(); return r; }
 /* The host's stdin/stdout/stderr stay the host's: apps that send stdout/stderr to logcat dup2 a pipe over them (Waze), which
  * would swallow Husk's own log. The redirect is reported done; their pipe simply stays empty. */
-static int b_dup2(int a, int b) { if (b >= 0 && b <= 2 && a != b) return b; TL_ERRNO_BEGIN(); int r = dup2(a, b); if (r >= 0 && a != b) tl_atomic_closed(b); TL_ERRNO_END(); return r; }
+static int b_dup2(int a, int b) { if (b >= 0 && b <= 2 && a != b) return b; TL_ERRNO_BEGIN(); int r = dup2(a, b); if (r >= 0 && a != b) { tl_atomic_closed(b); vfd_dup(a, b); } TL_ERRNO_END(); return r; }
 static int b_pipe(int fds[2]) { TL_ERRNO_BEGIN(); int r = pipe(fds); TL_ERRNO_END(); return r; }
 static int b_fsync(int fd) { TL_ERRNO_BEGIN(); int r = fsync(fd); TL_ERRNO_END(); return r; }
 static int b_ftruncate(int fd, long n) { TL_ERRNO_BEGIN(); int r = ftruncate(fd, n); TL_ERRNO_END(); return r; }
@@ -1671,12 +1677,12 @@ static int b_fcntl(int fd, int cmd, long arg)
     int r;
     TL_ERRNO_BEGIN();
     switch (cmd) {
-    case 0:    r = fcntl(fd, F_DUPFD, (int)arg); break;
+    case 0:    r = fcntl(fd, F_DUPFD, (int)arg); if (r >= 0) vfd_dup(fd, r); break;
     case 1:    r = fcntl(fd, F_GETFD); break;
     case 2:    r = fcntl(fd, F_SETFD, (int)arg); break;
     case 3:    r = fcntl(fd, F_GETFL); if (r >= 0) r = oflags_from_darwin(r); break;
     case 4:    r = fcntl(fd, F_SETFL, oflags_to_darwin((int)arg) & ~3); break;
-    case 1030: r = fcntl(fd, F_DUPFD_CLOEXEC, (int)arg); break;
+    case 1030: r = fcntl(fd, F_DUPFD_CLOEXEC, (int)arg); if (r >= 0) vfd_dup(fd, r); break;
     case 5: case 6: case 7: {                               /* F_GETLK, F_SETLK, F_SETLKW */
         guest_flock *g = (guest_flock *)arg;
         struct flock f = { .l_start = g->l_start, .l_len = g->l_len, .l_pid = g->l_pid,

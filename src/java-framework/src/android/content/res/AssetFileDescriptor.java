@@ -19,7 +19,24 @@ public class AssetFileDescriptor implements Closeable {
     public android.os.Bundle getExtras() { return null; }
     public FileDescriptor getFileDescriptor() { return fd; }
     public long getStartOffset() { return start; }
-    public long getLength() { return length; }
+    public long getLength() {
+        if (length >= 0) return length;
+        if (pfd != null) {
+            long len = pfd.getStatSize();
+            return len >= 0 ? len : UNKNOWN_LENGTH;
+        }
+        if (fd != null) {
+            try {
+                Object st = Class.forName("android.system.Os").getMethod("fstat", FileDescriptor.class).invoke(null, fd);
+                if (st != null) {
+                    int mode = st.getClass().getField("st_mode").getInt(st);
+                    if ((mode & 0170000) == 0100000 || (mode & 0170000) == 0120000)
+                        return st.getClass().getField("st_size").getLong(st);
+                }
+            } catch (Throwable ignored) {}
+        }
+        return UNKNOWN_LENGTH;
+    }
     public long getDeclaredLength() { return length; }
     /** Husk's own: the asset this describes, for players that read it by name. */
     public String huskAssetName() { return asset; }

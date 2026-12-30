@@ -43,7 +43,20 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     public FileDescriptor getFileDescriptor() { return mFd; }
     public int getFd() { try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); return d.getInt(mFd); } catch (Exception e) { return -1; } }
     public int detachFd() { return getFd(); }
-    public long getStatSize() { return mFile != null ? mFile.length() : -1; }
+    public long getStatSize() {
+        if (mFd != null) {
+            try {
+                Object st = Class.forName("android.system.Os").getMethod("fstat", FileDescriptor.class).invoke(null, mFd);
+                if (st != null) {
+                    int mode = st.getClass().getField("st_mode").getInt(st);
+                    if ((mode & 0170000) == 0100000 || (mode & 0170000) == 0120000)
+                        return st.getClass().getField("st_size").getLong(st);
+                    return -1;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return mFile != null ? mFile.length() : -1;
+    }
     public void close() throws IOException { if (mOwner != null) mOwner.close(); }
     public void closeWithError(String msg) throws IOException { close(); }
     public void checkError() throws IOException {}
