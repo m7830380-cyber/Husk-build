@@ -715,6 +715,19 @@ static bool fake_command(char **argv, int argc, char *out, size_t n, int *code)
         return true;
     }
     if (!strcmp(prog, "echo")) { size_t o = 0; for (int i = 1; i < argc && o < n; i++) o += (size_t)snprintf(out + o, n - o, "%s%s", i > 1 ? " " : "", argv[i]); if (o < n - 1) { out[o] = '\n'; out[o + 1] = 0; } return true; }
+    if (!strcmp(prog, "cat") && argc >= 2) {
+        int tl_synth_open(const char *path);
+        size_t o = 0; bool any = false;
+        for (int i = 1; i < argc && o < n - 1; i++) {
+            int fd = tl_synth_open(argv[i]);
+            if (fd < 0) return false;
+            any = true;
+            ssize_t r;
+            while (o < n - 1 && (r = read(fd, out + o, n - 1 - o)) > 0) o += (size_t)r;
+            close(fd);
+        }
+        if (any) { out[o] = 0; return true; }
+    }
     if (!strcmp(prog, "true")) return true;
     if (!strcmp(prog, "false")) { *code = 1; return true; }
     if (!strcmp(prog, "which") || !strcmp(prog, "su")) { *code = 1; return true; }        /* nothing found; not rooted */

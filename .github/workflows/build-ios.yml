@@ -99,21 +99,17 @@ jobs:
         run: |
           TAG="${{ github.ref_name }}"
           if ! [[ "$TAG" =~ ^v[0-9] ]]; then
-            TAG="v3.4-fixed-$(date +'%Y%m%d%H%M')"
+            TAG="v3.5.1-fixed-$(date +'%Y%m%d%H%M')"
           fi
           COMMIT="$(git rev-parse --short HEAD)"
-          TITLE="Husk 3.4 (Android APK & GLES Translation Layer Overhaul)"
+          TITLE="Husk 3.5.1 (Fork Updated + Adobe AIR Fixes)"
           NOTES=$(cat <<EOF
           Build commit $COMMIT
 
-          Clean Android APK Translation Layer & GLES Overhaul:
-          - Implemented spec-compliant GPU texture copy via glCopyImageSubData with GLES 3.0 FBO layer-blit fallback for 2D array, 3D, cubemap, and depth textures
-          - Exposed GL_EXT_copy_image, GL_OES_copy_image, GL_EXT_draw_elements_base_vertex, GL_OES_draw_elements_base_vertex, and GL_EXT_texture_filter_anisotropic
-          - Handled 64-bit parameter stack marshaling between AAPCS64 (8-byte alignment) and Darwin ARM64 (4-byte packing)
-          - Added resilient EGL context fallback: automatically clamps unsupported minor versions (e.g. ES 3.1/3.2) to ES 3.0 on ANGLE
-          - Advertised Swappy hardware presentation timestamps and damage region extensions in EGL_EXTENSIONS
-          - Added pthread_getname_np to bionic pthread table and supported EGL_FRAMEBUFFER_TARGET_ANDROID
-          - Stripped all game-specific hacks, artificial procedural textures, blend hijacking, and shader reflection overrides
+          Updated fork to upstream Husk 3.5.1 and added fixes from husk.log:
+          - Merged upstream Husk 3.5.1 while keeping fork custom fixes and Xcode 16 StikJIT compatibility
+          - Exported missing libc/libm symbols used by Adobe AIR libCore.so (__isfinite, isfinite, isnan, __isnan, isdigit, execlp)
+          - Supported 'cat' on synthetic /proc and /sys files (e.g. /proc/meminfo) in DVM fake_command
           EOF
           )
 
