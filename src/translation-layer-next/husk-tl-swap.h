@@ -20,4 +20,9 @@ uint64_t tl_swap_used_bytes(void);
 void tl_diag_record(const char *kind, const char *detail, int err);
 void tl_diag_dump(const char *reason);
 
+/* Short-lived trace window activated after AIR opens application.xml. */
+void tl_air_trace_start(void);
+void tl_air_trace_stop(void);
+bool tl_air_trace_take(void);
+
 #endif

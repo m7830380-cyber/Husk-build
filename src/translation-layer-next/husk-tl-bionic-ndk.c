@@ -366,8 +366,11 @@ static void *b_AAssetManager_open(void *mgr, const char *name, int mode)
         a->data = data; a->len = n;
         if (owned) a->owned = (uint8_t *)data;
         snprintf(a->name, sizeof(a->name), "%s", name);
+        if (tl_air_trace_take()) tl_log_line("air-trace: AAssetManager_open(%s) -> ok (%zu B)", name, n);
         return a;
     }
+    tl_diag_record("AAssetManager_open", name, 2);
+    if (tl_air_trace_take()) tl_log_line("air-trace: AAssetManager_open(%s) -> NULL", name);
     return NULL;
 }
 /*

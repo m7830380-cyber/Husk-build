@@ -220,3 +220,26 @@ void tl_diag_dump(const char *reason)
     }
     pthread_mutex_unlock(&g_diag_lock);
 }
+
+static _Atomic int g_air_trace_budget;
+
+void tl_air_trace_start(void)
+{
+    atomic_store_explicit(&g_air_trace_budget, 120, memory_order_relaxed);
+}
+
+void tl_air_trace_stop(void)
+{
+    atomic_store_explicit(&g_air_trace_budget, 0, memory_order_relaxed);
+}
+
+bool tl_air_trace_take(void)
+{
+    int cur = atomic_load_explicit(&g_air_trace_budget, memory_order_relaxed);
+    while (cur > 0) {
+        if (atomic_compare_exchange_weak_explicit(&g_air_trace_budget, &cur, cur - 1,
+                memory_order_relaxed, memory_order_relaxed))
+            return true;
+    }
+    return false;
+}

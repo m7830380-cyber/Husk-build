@@ -1169,6 +1169,16 @@ static int b_open(const char *path, int flags, unsigned mode)
         if (path && strstr(path, "/cache/app/")) {
             static _Atomic int air_open_hits;
             if (air_open_hits++ < 24) tl_log_line("air: open(%s) -> fd=%d method=%u size=%llu", path, fd, jar.method, (unsigned long long)jar.size);
+            if (fd >= 0 && strstr(path, "application.xml")) {
+                char xml[513];
+                ssize_t xn = pread(fd, xml, sizeof(xml) - 1, jar.method == 0 ? (off_t)jar.off : 0);
+                if (xn > 0) {
+                    xml[xn] = 0;
+                    for (ssize_t i = 0; i < xn; i++) if (xml[i] == '\n' || xml[i] == '\r' || xml[i] == '\t') xml[i] = ' ';
+                    tl_log_line("air: application.xml (%zd/%llu B): %s", xn, (unsigned long long)jar.size, xml);
+                }
+                tl_air_trace_start();
+            }
         }
         ftrace_open_jar(path, fd);
         return fd;
@@ -1200,6 +1210,7 @@ static int b_open(const char *path, int flags, unsigned mode)
     { static int tr = -1; if (tr < 0) tr = getenv("TL_FILE_TRACE") ? atoi(getenv("TL_FILE_TRACE")) : 0; if (tr) tl_log_line("file: open(%s, %#x) -> %d%s", path, flags, fd, fd < 0 ? (e == ENOENT ? " ENOENT" : " error") : ""); }
     if (fd < 0 && e == ENOENT) tl_note_missing_file(path);
     if (fd < 0) tl_diag_record("open", path, e);
+    if (tl_air_trace_take()) tl_log_line("air-trace: open(%s, %#x) -> %d (err=%d)", path ? path : "", flags, fd, fd < 0 ? e : 0);
     return fd;
 }
 static int b___open_2(const char *path, int flags) { return b_open(path, flags, 0); }
@@ -1550,6 +1561,7 @@ static int b_stat(const char *p, guest_stat *g)
     jar_entry jar;
     if (jar_lookup(p, &jar)) {
         ftrace("stat", p, jar.found ? 0 : -1, jar.found ? 0 : ENOENT);
+        if (tl_air_trace_take()) tl_log_line("air-trace: stat(jar:%s) -> found=%d dir=%d size=%llu", p ? p : "", jar.found, jar.dir, (unsigned long long)jar.size);
         if (!jar.found || stat(jar.apk, &s) != 0) { tl_set_guest_errno(2); tl_diag_record("stat(jar)", p, 2); return -1; }
         fill_stat(g, &s);
         if (jar.dir) { g->st_mode = S_IFDIR | 0555; g->st_size = 4096; g->st_blocks = 8; }
@@ -1570,6 +1582,7 @@ static int b_stat(const char *p, guest_stat *g)
         if (e == ENOENT) tl_note_missing_file(p);
     }
     if (r == 0) fill_stat(g, &s);
+    if (tl_air_trace_take()) tl_log_line("air-trace: stat(%s) -> %d (err=%d)", p ? p : "", r, r < 0 ? e : 0);
     return r;
 }
 int tl_bionic_open_virtual_ro(const char *path)
@@ -1599,6 +1612,7 @@ static int b_lstat(const char *p, guest_stat *g)
     TL_ERRNO_BEGIN(); int r = lstat(tl_path_resolve(p, b, sizeof(b)), &s); int e = errno; TL_ERRNO_END();
     if (r != 0) tl_diag_record("lstat", p, e);
     if (r == 0) fill_stat(g, &s);
+    if (tl_air_trace_take()) tl_log_line("air-trace: stat(%s) -> %d (err=%d)", p ? p : "", r, r < 0 ? e : 0);
     return r;
 }
 /* fstatat: Android's AT_FDCWD is -100 and AT_SYMLINK_NOFOLLOW is 0x100 (macOS: -2 and 0x20). */
@@ -1608,8 +1622,9 @@ static int b_fstatat(int dirfd, const char *p, guest_stat *g, int flags)
     if (p[0] == '/' || dirfd == -100) return (flags & 0x100) ? b_lstat(p, g) : b_stat(p, g);
     struct stat s;
     fill_lib_standin_at(dirfd, p);     /* .NET for Android sizes its assembly store this way before mapping it */
-    TL_ERRNO_BEGIN(); int r = fstatat(dirfd, p, &s, (flags & 0x100) ? AT_SYMLINK_NOFOLLOW : 0); TL_ERRNO_END();
+    TL_ERRNO_BEGIN(); int r = fstatat(dirfd, p, &s, (flags & 0x100) ? AT_SYMLINK_NOFOLLOW : 0); int e = errno; TL_ERRNO_END();
     if (r == 0) fill_stat(g, &s);
+    if (tl_air_trace_take()) tl_log_line("air-trace: fstatat(%s) -> %d (err=%d)", p ? p : "", r, r < 0 ? e : 0);
     return r;
 }
 static int b_fstat(int fd, guest_stat *g)
@@ -2913,8 +2928,8 @@ static long linux_syscall_impl(long a0, long a1, long a2, long a3, long a4, long
         int fd = b_open((const char *)a1, (int)a2, (unsigned)a3);
         return fd < 0 ? -*tl_guest_errno_ptr() : fd;
     }
-    case 57: { int r = close((int)a0); if (r == 0) tl_atomic_closed((int)a0); return r < 0 ? -tl_errno_to_guest(errno) : r; }
-    case 63: { long r = read((int)a0, (void *)a1, (size_t)a2); return r < 0 ? -tl_errno_to_guest(errno) : r; }
+    case 57: { int r = b_close((int)a0); return r < 0 ? -*tl_guest_errno_ptr() : r; }
+    case 63: { long r = b_read((int)a0, (void *)a1, (size_t)a2); return r < 0 ? -*tl_guest_errno_ptr() : r; }
     case 64: { long r = write((int)a0, (const void *)a1, (size_t)a2); return r < 0 ? -tl_errno_to_guest(errno) : r; }
     case 113: { int r = clock_gettime(clock_to_darwin((int)a0), (struct timespec *)a1); return r < 0 ? -tl_errno_to_guest(errno) : 0; }
     case 169: return b_gettimeofday((int64_t *)a0, (void *)a1);
@@ -2935,10 +2950,10 @@ static long linux_syscall_impl(long a0, long a1, long a2, long a3, long a4, long
     }
     case 48: {                                                                          /* faccessat: only AT_FDCWD */
         if ((int)a0 != -100) return -38;
-        char buf[1024]; const char *p = tl_path_resolve((const char *)a1, buf, sizeof(buf));
-        return access(p, (int)a2) ? -tl_errno_to_guest(errno) : 0;
+        int r = b_access((const char *)a1, (int)a2);
+        return r < 0 ? -*tl_guest_errno_ptr() : 0;
     }
-    case 62: { off_t r = lseek((int)a0, (off_t)a1, (int)a2); return r < 0 ? -tl_errno_to_guest(errno) : (long)r; }
+    case 62: { long r = b_lseek((int)a0, (long)a1, (int)a2); return r < 0 ? -*tl_guest_errno_ptr() : r; }
     case 101: { int r = nanosleep((const struct timespec *)a0, (struct timespec *)a1); return r < 0 ? -tl_errno_to_guest(errno) : 0; }
     case 124: sched_yield(); return 0;
     case 132: return 0;                                                                 /* sigaltstack: accepted (guest handlers are not installed) */

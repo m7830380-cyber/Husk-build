@@ -551,6 +551,12 @@ static jvalue invoke(jobj *self, tl_jmeth *m, bool nonvirtual, const jvalue *arg
          * AndroidJavaException even when this method itself succeeded. */
         tl_jni_clear();
         fn(&c);
+        if (tl_air_trace_take()) {
+            const char *sv = (m->retk == 'L' && c.ret.l) ? tl_jni_string(c.ret.l) : NULL;
+            tl_log_line("air-trace: jni-hle %s.%s%s -> %#llx%s%s", m->cls->name, m->name, m->sig,
+                        (unsigned long long)c.ret.j, sv ? " \"" : "", sv ? sv : "");
+            if (!strcmp(m->name, "finish")) tl_air_trace_stop();
+        }
         /* A method that returns an object hands the caller a new local reference. The implementations
          * return objects they keep (the Activity, the Display), so without this a caller releasing its
          * reference would free an object that is still in use. */
@@ -559,6 +565,12 @@ static jvalue invoke(jobj *self, tl_jmeth *m, bool nonvirtual, const jvalue *arg
     }
     if (m->dvm && tl_dvm) {
         jvalue r = tl_dvm->invoke(m->dvm, self, nonvirtual, args);
+        if (tl_air_trace_take()) {
+            const char *sv = (m->retk == 'L' && r.l) ? tl_jni_string(r.l) : NULL;
+            tl_log_line("air-trace: jni-dvm %s.%s%s -> %#llx%s%s%s", m->cls->name, m->name, m->sig,
+                        (unsigned long long)r.j, sv ? " \"" : "", sv ? sv : "", t_pending ? " (threw)" : "");
+            if (!strcmp(m->name, "finish")) tl_air_trace_stop();
+        }
         if (g_trace >= 3) {
             tl_log_line("jni: java call %s.%s%s on %p -> %#llx%s", m->cls->name, m->name, m->sig, (void *)self, (unsigned long long)r.j, t_pending ? " (threw)" : "");
             if (t_pending) jni_ExceptionDescribe(NULL);
@@ -749,7 +761,13 @@ static void jni_ExceptionDescribe(void *env)
     jvalue m = tl_jni_get_field(t_pending, "detailMessage", "Ljava/lang/String;");
     tl_log_line("jni: pending exception %s: %s", t_pending->cls->name, tl_jni_string(m.l) ? tl_jni_string(m.l) : "");
 }
-static void jni_ExceptionClear(void *env) { if (t_pending && g_trace >= 2) { tl_log_line("jni: ExceptionClear of:"); jni_ExceptionDescribe(env); } t_pending = NULL; }
+static void jni_ExceptionClear(void *env) {
+    if (t_pending && (g_trace >= 2 || tl_air_trace_take())) {
+        tl_log_line("jni: ExceptionClear of:");
+        jni_ExceptionDescribe(env);
+    }
+    t_pending = NULL;
+}
 static void jni_FatalError(void *env, const char *msg) { (void)env; tl_log_line("jni: FatalError: %s", msg); abort(); }
 static int32_t jni_PushLocalFrame(void *env, int32_t cap) { (void)env; (void)cap; return 0; }
 static jo jni_PopLocalFrame(void *env, jo r) { (void)env; return r; }
