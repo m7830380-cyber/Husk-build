@@ -94,11 +94,37 @@ jobs:
             rm -rf /tmp/xcodegen.zip /tmp/xcodegen
           fi
           xcodegen --version
+          if ! command -v qemu-img >/dev/null 2>&1; then
+            sudo tee /usr/local/bin/qemu-img >/dev/null <<'PYEOF'
+          #!/usr/bin/env python3
+          import math, struct, sys
+          args = sys.argv[1:]
+          if len(args) >= 5 and args[0] == "create" and args[1] == "-f" and args[2] == "qcow2":
+              path, sz_s = args[3], args[4].upper()
+              mult = {"K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}.get(sz_s[-1], 1)
+              vsize = int(sz_s[:-1]) * mult if mult > 1 else int(sz_s)
+              csize = 65536
+              l1_entries = max(1, math.ceil(vsize / (csize * (csize // 8))))
+              l1_clusters = max(1, math.ceil((l1_entries * 8) / csize))
+              buf = bytearray((3 + l1_clusters) * csize)
+              struct.pack_into(">4sIQIIQIIQQIIQQQQII", buf, 0,
+                  b"QFI\xfb", 3, 0, 0, 16, vsize, 0, l1_entries, 3 * csize,
+                  csize, 1, 0, 0, 0, 0, 0, 4, 104)
+              struct.pack_into(">Q", buf, csize, 2 * csize)
+              for c in range(3 + l1_clusters):
+                  struct.pack_into(">H", buf, 2 * csize + c * 2, 1)
+              with open(path, "wb") as f:
+                  f.write(buf)
+          else:
+              sys.exit("unsupported qemu-img invocation: " + " ".join(args))
+          PYEOF
+            sudo chmod +x /usr/local/bin/qemu-img
+          fi
           chmod +x scripts/*.sh src/java-framework/build.sh
 
-      - name: Cache prebuilts
+      - name: Restore prebuilts cache
         id: cache-prebuilts
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             build/ios-arm64/lib/libqemu-aarch64-softmmu.dylib
@@ -116,9 +142,23 @@ jobs:
           chmod +x scripts/*.sh src/java-framework/build.sh
           ./scripts/fetch_prebuilts.sh
 
-      - name: Cache MoltenVK
+      - name: Save prebuilts cache
+        if: steps.cache-prebuilts.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/ios-arm64/lib/libqemu-aarch64-softmmu.dylib
+            build/ios-arm64/lib/libhuskps4.dylib
+            build/ios-arm64/sysroot/lib/libANGLE-shared.dylib
+            build/java-runtime
+            build/android-system
+            guests/phase0
+            third_party/build/qemu-10.0.12-utm/pc-bios
+          key: prebuilts-${{ hashFiles('scripts/fetch_prebuilts.sh') }}
+
+      - name: Restore MoltenVK cache
         id: cache-moltenvk
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: build/ios-arm64/lib/MoltenVK.xcframework
           key: moltenvk-v1.4.2-${{ hashFiles('scripts/build_moltenvk_ios.sh', 'patches/husk-spirv-cross-*.patch') }}
@@ -127,6 +167,13 @@ jobs:
         if: steps.cache-moltenvk.outputs.cache-hit != 'true'
         run: |
           ./scripts/build_moltenvk_ios.sh
+
+      - name: Save MoltenVK cache
+        if: steps.cache-moltenvk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ios-arm64/lib/MoltenVK.xcframework
+          key: moltenvk-v1.4.2-${{ hashFiles('scripts/build_moltenvk_ios.sh', 'patches/husk-spirv-cross-*.patch') }}
 
       - name: Fetch Mesa Zink (OpenGL ES over MoltenVK)
         env:
@@ -137,9 +184,9 @@ jobs:
           tar -xzf build/ios-arm64/mesa-zink-ios.tar.gz -C build/ios-arm64
           ls -la build/ios-arm64/zink/lib
 
-      - name: Cache rppairing
+      - name: Restore rppairing cache
         id: cache-rppairing
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             build/ios-arm64/lib/libhusk_rppairing.a
@@ -151,9 +198,18 @@ jobs:
         run: |
           ./scripts/build_rppairing_ios.sh
 
-      - name: Cache Java framework
+      - name: Save rppairing cache
+        if: steps.cache-rppairing.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/ios-arm64/lib/libhusk_rppairing.a
+            src/app/Husk/Resources/legal/LICENSES-rppairing-crates.txt
+          key: rppairing-${{ hashFiles('scripts/build_rppairing_ios.sh', 'src/rppairing-ios/**') }}
+
+      - name: Restore Java framework cache
         id: cache-java-framework
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             third_party/tools/r8.jar
@@ -165,6 +221,15 @@ jobs:
         run: |
           chmod +x src/java-framework/build.sh
           ./src/java-framework/build.sh build/java-runtime/husk-framework.dex
+
+      - name: Save Java framework cache
+        if: steps.cache-java-framework.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            third_party/tools/r8.jar
+            build/java-runtime/husk-framework.dex
+          key: java-fw-${{ hashFiles('src/java-framework/**') }}
 
       - name: Build Husk IPA (Ad-Hoc / Sideload)
         run: |
