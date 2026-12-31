@@ -1398,7 +1398,22 @@ static int x18_rewrite(tl_lib *L, uint32_t *site_rw, const uint8_t *pc)
 #define EMIT_SLOT_ADDR(R, U) do { EMIT(e_adrp((U), rx + n * 4, vslot)); EMIT(e_ldr_lo12((U), (U), vslot)); \
                                   EMIT(e_mrs_tsd(R)); EMIT(e_and_tsd(R)); EMIT(e_add_reg((R), (R), (U))); } while (0)
 
-    if ((insn & 0x9F000000u) == 0x90000000u || (insn & 0x9F000000u) == 0x10000000u || (insn & 0xBF000000u) == 0x18000000u) {
+    if (insn == 0xD53BD052u || insn == 0xD53B0032u) {
+        /* mrs x18, tpidr_el0 / mrs x18, ctr_el0: must be lowered to L->tcb / constant here, because x18_rewrite runs before
+         * patch_image's mrs handlers (otherwise the stub would execute the real iOS mrs tpidr_el0 or privileged ctr_el0). */
+        unsigned S = 16, T = 17;
+        EMIT(e_stur(S, -16)); EMIT(e_stur(T, -8));
+        EMIT_SLOT_ADDR(T, S);
+        if (insn == 0xD53BD052u) {
+            if (!e_adrp_ok(rx + n * 4, L->tcb)) return X18_FAILED;
+            EMIT(e_adrp(S, rx + n * 4, L->tcb));
+        } else {
+            n += e_mov64(c + n, S, 0x8444c004ull);
+        }
+        EMIT(e_str0(S, T));
+        EMIT(e_ldur(T, -8)); EMIT(e_ldur(S, -16));
+        EMIT_B(back);
+    } else if ((insn & 0x9F000000u) == 0x90000000u || (insn & 0x9F000000u) == 0x10000000u || (insn & 0xBF000000u) == 0x18000000u) {
         /* pc-relative into x18: the value is a constant of the site. An address (adrp, adr) is rebuilt from the stub's own pc; a
          * literal's value (ldr literal) is read now. */
         unsigned S = 16, T = 17;
