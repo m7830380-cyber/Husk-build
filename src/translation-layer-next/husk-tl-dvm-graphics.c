@@ -59,6 +59,8 @@ typedef struct gbitmap {
     size_t stride;
     uint8_t *px;
     CGContextRef ctx;               /* drawn into by a Canvas; also how its pixels become a CGImage */
+    uint8_t *lock_px;               /* staging buffer for non-RGBA_8888 AndroidBitmap_lockPixels */
+    int lock_fmt;                   /* ANDROID_BITMAP_FORMAT_* of lock_px */
 } gbitmap;
 
 static CGColorSpaceRef rgb(void)
@@ -79,8 +81,16 @@ static gbitmap *bm_new(int w, int h)
     if (!b->ctx) { free(b->px); free(b); return NULL; }
     return b;
 }
-/* libjnigraphics: native code reads and writes a Bitmap's pixels in place (Lottie's and Rive's renderers, image decoders). Husk's
- * bitmaps are premultiplied RGBA rows, which is ANDROID_BITMAP_FORMAT_RGBA_8888 as Android lays it out. */
+/* libjnigraphics: native code reads and writes a Bitmap's pixels in place (Lottie's and Rive's renderers, image decoders,
+ * Adobe AIR's software surface). Husk's bitmaps are premultiplied RGBA_8888 internally; if the Java Bitmap was created with
+ * RGB_565, ALPHA_8, or ARGB_4444, we report that format and stage lock/unlock conversions so native renderers writing 16-bit
+ * or 8-bit pixels don't corrupt the 32-bit backing store. */
+enum {
+    ABM_FMT_RGBA_8888 = 1,
+    ABM_FMT_RGB_565   = 4,
+    ABM_FMT_RGBA_4444 = 7,
+    ABM_FMT_A_8       = 8,
+};
 typedef struct { uint32_t width, height, stride; int32_t format; uint32_t flags; } tl_abitmap_info;
 static gbitmap *bm_of_java(void *bitmap)
 {
@@ -89,13 +99,35 @@ static gbitmap *bm_of_java(void *bitmap)
     if (tl_jni_pending()) { tl_jni_clear(); return NULL; }
     return (gbitmap *)(uintptr_t)n.j;
 }
+static int bm_android_format(void *bitmap)
+{
+    if (!bitmap) return ABM_FMT_RGBA_8888;
+    jobj *cfg = tl_jni_get_field((jobj *)bitmap, "mConfig", "Landroid/graphics/Bitmap$Config;").l;
+    if (tl_jni_pending()) { tl_jni_clear(); return ABM_FMT_RGBA_8888; }
+    if (!cfg) return ABM_FMT_RGBA_8888;
+    int ord = tl_jni_get_field(cfg, "ordinal", "I").i;
+    if (tl_jni_pending()) { tl_jni_clear(); return ABM_FMT_RGBA_8888; }
+    switch (ord) {
+    case 0: return ABM_FMT_A_8;        /* ALPHA_8 */
+    case 1: return ABM_FMT_RGB_565;    /* RGB_565 */
+    case 2: return ABM_FMT_RGBA_4444;  /* ARGB_4444 */
+    default: return ABM_FMT_RGBA_8888; /* ARGB_8888, etc. */
+    }
+}
+static size_t bm_format_bpp(int fmt)
+{
+    return fmt == ABM_FMT_A_8 ? 1 : (fmt == ABM_FMT_RGB_565 || fmt == ABM_FMT_RGBA_4444) ? 2 : 4;
+}
 int tl_AndroidBitmap_getInfo(void *env, void *bitmap, tl_abitmap_info *info)
 {
     (void)env;
     gbitmap *b = bm_of_java(bitmap);
     if (!b || !info) return -1;                                 /* ANDROID_BITMAP_RESULT_BAD_PARAMETER */
-    info->width = (uint32_t)b->w; info->height = (uint32_t)b->h; info->stride = (uint32_t)b->stride;
-    info->format = 1;                                           /* RGBA_8888 */
+    int fmt = bm_android_format(bitmap);
+    info->width = (uint32_t)b->w;
+    info->height = (uint32_t)b->h;
+    info->stride = (uint32_t)((size_t)b->w * bm_format_bpp(fmt));
+    info->format = fmt;
     info->flags = 0;                                            /* premultiplied */
     return 0;
 }
@@ -104,16 +136,87 @@ int tl_AndroidBitmap_lockPixels(void *env, void *bitmap, void **addr)
     (void)env;
     gbitmap *b = bm_of_java(bitmap);
     if (!b) return -1;
-    if (addr) *addr = b->px;
+    int fmt = bm_android_format(bitmap);
+    if (fmt == ABM_FMT_RGBA_8888) {
+        if (addr) *addr = b->px;
+        return 0;
+    }
+    size_t n = (size_t)b->w * (size_t)b->h;
+    size_t bytes = n * bm_format_bpp(fmt);
+    if (!b->lock_px || b->lock_fmt != fmt) {
+        free(b->lock_px);
+        b->lock_px = malloc(bytes ? bytes : 1);
+        if (!b->lock_px) { b->lock_fmt = 0; return -4; }        /* ANDROID_BITMAP_RESULT_ALLOCATION_FAILED */
+        b->lock_fmt = fmt;
+    }
+    if (fmt == ABM_FMT_RGB_565) {
+        const uint32_t *src = (const uint32_t *)b->px;
+        uint16_t *dst = (uint16_t *)b->lock_px;
+        for (size_t i = 0; i < n; i++) {
+            uint32_t p = src[i];
+            uint32_t r = p & 0xFFu, g = (p >> 8) & 0xFFu, bl = (p >> 16) & 0xFFu;
+            dst[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (bl >> 3));
+        }
+    } else if (fmt == ABM_FMT_A_8) {
+        const uint8_t *src = b->px;
+        uint8_t *dst = b->lock_px;
+        for (size_t i = 0; i < n; i++) dst[i] = src[i * 4 + 3];
+    } else if (fmt == ABM_FMT_RGBA_4444) {
+        const uint32_t *src = (const uint32_t *)b->px;
+        uint16_t *dst = (uint16_t *)b->lock_px;
+        for (size_t i = 0; i < n; i++) {
+            uint32_t p = src[i];
+            uint32_t r = (p >> 4) & 0xFu, g = (p >> 12) & 0xFu, bl = (p >> 20) & 0xFu, a = (p >> 28) & 0xFu;
+            dst[i] = (uint16_t)((r << 12) | (g << 8) | (bl << 4) | a);
+        }
+    }
+    if (addr) *addr = b->lock_px;
     return 0;
 }
-int tl_AndroidBitmap_unlockPixels(void *env, void *bitmap) { (void)env; return bm_of_java(bitmap) ? 0 : -1; }
+int tl_AndroidBitmap_unlockPixels(void *env, void *bitmap)
+{
+    (void)env;
+    gbitmap *b = bm_of_java(bitmap);
+    if (!b) return -1;
+    if (b->lock_px) {
+        size_t n = (size_t)b->w * (size_t)b->h;
+        if (b->lock_fmt == ABM_FMT_RGB_565) {
+            const uint16_t *src = (const uint16_t *)b->lock_px;
+            uint32_t *dst = (uint32_t *)b->px;
+            for (size_t i = 0; i < n; i++) {
+                uint32_t v = src[i];
+                uint32_t r = (v >> 11) & 31u, g = (v >> 5) & 63u, bl = v & 31u;
+                r = (r << 3) | (r >> 2);
+                g = (g << 2) | (g >> 4);
+                bl = (bl << 3) | (bl >> 2);
+                dst[i] = 0xFF000000u | (bl << 16) | (g << 8) | r;
+            }
+        } else if (b->lock_fmt == ABM_FMT_A_8) {
+            const uint8_t *src = b->lock_px;
+            uint32_t *dst = (uint32_t *)b->px;
+            for (size_t i = 0; i < n; i++) dst[i] = (uint32_t)src[i] << 24;
+        } else if (b->lock_fmt == ABM_FMT_RGBA_4444) {
+            const uint16_t *src = (const uint16_t *)b->lock_px;
+            uint32_t *dst = (uint32_t *)b->px;
+            for (size_t i = 0; i < n; i++) {
+                uint32_t v = src[i];
+                uint32_t r = ((v >> 12) & 15u) * 17u;
+                uint32_t g = ((v >> 8) & 15u) * 17u;
+                uint32_t bl = ((v >> 4) & 15u) * 17u;
+                uint32_t a = (v & 15u) * 17u;
+                dst[i] = (a << 24) | (bl << 16) | (g << 8) | r;
+            }
+        }
+    }
+    return 0;
+}
 int32_t tl_AndroidBitmap_getDataSpace(void *env, void *bitmap) { (void)env; (void)bitmap; return 142671872; /* ADATASPACE_SRGB */ }
 
 static void bm_free(gbitmap *b)
 {
     if (!b) return;
     CGContextRelease(b->ctx);
+    free(b->lock_px);
     free(b->px);
     free(b);
 }
